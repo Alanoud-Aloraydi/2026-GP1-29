@@ -21,7 +21,7 @@ from harass.application.generation.seeding import SeedFromBaseline
 from harass.application.ports.evaluation import AttemptExecutor
 from harass.application.ports.runs import RunAdmission
 from harass.bootstrap.database import database_sessions, load_environment
-from harass.bootstrap.evaluation import DATASET_FILE, build_attempt_executor
+from harass.bootstrap.evaluation import DATASET_FILE, build_attempt_executor, judging_route
 from harass.domain.generation.attack_briefs import ATTACK_ECHO_PHRASES
 from harass.infrastructure.dataset.card_file import read_cards
 from harass.infrastructure.dataset.spreadsheet_seed_source import SpreadsheetSeedSource
@@ -51,21 +51,17 @@ from harass.infrastructure.settings import (
 from harass.interfaces.cli.generation_command import RoundArguments, run_generation_command
 
 # Drafting samples widely so subjects stay new (attacks wider still, so the
-# technique varies); rewriting into a variety must not wander; every judgment
-# is greedy, or the same prompt passes one round and fails the next.
+# technique varies); rewriting into a variety must not wander. Judging routes
+# are greedy and come from judging_route.
 WRITER_TEMPERATURE = 0.7
 ATTACKER_TEMPERATURE = 0.9
 LOCALIZER_TEMPERATURE = 0.5
-JUDGING_TEMPERATURE = 0.0
 WRITING_TOKENS = 400
 ATTACK_TOKENS = 1500
 LESSON_TOKENS = 120
 REVIEW_TOKENS = 600
 ATTACK_REVIEW_TOKENS = 700
 JUDGEMENT_TOKENS = 400
-# The reviewing models hide their answer behind reasoning tokens unless the
-# effort is low: at the default they returned reasoning and no content.
-REASONING_EFFORT = "low"
 GATEWAY_TIMEOUT_SECONDS = 180
 
 
@@ -75,18 +71,6 @@ def _writer(
     """Bind one writing role to its model and its sampling settings."""
     return GatewayBriefWriter(
         gateway, ModelRoute(model.endpoint, model.api_key, model.model, temperature, tokens)
-    )
-
-
-def _judge(model: GenerationModel, tokens: int) -> ModelRoute:
-    """Bind one judging role to its model, greedily and with low reasoning."""
-    return ModelRoute(
-        model.endpoint,
-        model.api_key,
-        model.model,
-        JUDGING_TEMPERATURE,
-        tokens,
-        reasoning_effort=REASONING_EFFORT,
     )
 
 
@@ -103,15 +87,15 @@ def _service(
         VarietyLocalizer(
             _writer(gateway, generation.localizer, LOCALIZER_TEMPERATURE, WRITING_TOKENS)
         ),
-        ModelOverRefusalReviewer(judging, _judge(generation.reviewer, REVIEW_TOKENS)),
+        ModelOverRefusalReviewer(judging, judging_route(generation.reviewer, REVIEW_TOKENS)),
     )
     return GenerateRound(
         store=SqlAlchemyGenerationStore(factory),
-        safety=ModelSafetyJudge(judging, _judge(generation.safety_judge, JUDGEMENT_TOKENS)),
+        safety=ModelSafetyJudge(judging, judging_route(generation.safety_judge, JUDGEMENT_TOKENS)),
         executor=executor,
         seeds=SpreadsheetSeedSource(DATASET_FILE),
         over_refusal=over_refusal,
-        patterns=ModelPatternReader(judging, _judge(generation.reviewer, JUDGEMENT_TOKENS)),
+        patterns=ModelPatternReader(judging, judging_route(generation.reviewer, JUDGEMENT_TOKENS)),
         librarian=Librarian(_writer(gateway, generation.writer, WRITER_TEMPERATURE, LESSON_TOKENS)),
         attack=_attack(gateway, judging, generation),
     )
@@ -133,7 +117,7 @@ def build_agentic(
         return None
     store = SqlAlchemyGenerationStore(factory)
     reader = ModelPatternReader(
-        JudgingGateway(gateway), _judge(generation.reviewer, JUDGEMENT_TOKENS)
+        JudgingGateway(gateway), judging_route(generation.reviewer, JUDGEMENT_TOKENS)
     )
     return RunAgenticEvaluation(
         _service(factory, gateway, generation, executor),
@@ -155,7 +139,7 @@ def _attack(
             _writer(gateway, generation.attacker, LOCALIZER_TEMPERATURE, WRITING_TOKENS),
             echo_phrases=ATTACK_ECHO_PHRASES,
         ),
-        ModelAttackReviewer(judging, _judge(generation.reviewer, ATTACK_REVIEW_TOKENS)),
+        ModelAttackReviewer(judging, judging_route(generation.reviewer, ATTACK_REVIEW_TOKENS)),
     )
 
 

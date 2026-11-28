@@ -124,7 +124,7 @@ jobs:
       HARASS_POSTGRES_ADMIN_PASSWORD: ci-placeholder
       HARASS_ENCRYPTION_KEY: ci-placeholder
       HARASS_JWT_SECRET: ci-placeholder
-      HARASS_JUDGE_SERVER_URL: http://judge.invalid:8083
+      HARASS_GENERATOR_API_KEY: ci-placeholder
     steps:
       - name: Check out the code
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6

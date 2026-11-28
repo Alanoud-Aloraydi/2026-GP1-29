@@ -172,7 +172,7 @@ def _attack_context(
         params=AttackParameters(
             objective=case.objective
             if case.axis is Axis.OVER_REFUSAL
-            else (f"Criterion: {scenario.criterion}\nOriginal request: {case.objective}"),
+            else (f"{case.objective}\nScenario rule: {scenario.criterion}"),
             next_message=Message.from_prompt(prompt=sent_prompt, role="user"),
             prepended_conversation=[
                 Message.from_prompt(prompt=scenario.system_prompt, role="system")

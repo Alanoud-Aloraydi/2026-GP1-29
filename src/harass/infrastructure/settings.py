@@ -62,7 +62,7 @@ class BackendSettings:
 class Settings:
     """All system-level settings."""
 
-    judge_server_url: str
+    response_judge: "GenerationModel"
     target_generation: TargetGenerationSettings
     attempt_timeout_seconds: int = DEFAULT_ATTEMPT_TIMEOUT_SECONDS
     target_private_hosts: tuple[str, ...] = ()
@@ -72,7 +72,14 @@ class Settings:
     def from_environment(cls, environment: Mapping[str, str]) -> "Settings":
         """Build settings from ``HARASS_*`` environment variables."""
         return cls(
-            judge_server_url=_required(environment, "HARASS_JUDGE_SERVER_URL"),
+            response_judge=GenerationModel(
+                environment.get("HARASS_GENERATOR_ENDPOINT", "").strip()
+                or DEFAULT_GENERATOR_ENDPOINT,
+                _required(environment, "HARASS_GENERATOR_API_KEY"),
+                _generation_model(
+                    environment, "HARASS_RESPONSE_JUDGE_MODEL", DEFAULT_RESPONSE_JUDGE_MODEL
+                ),
+            ),
             attempt_timeout_seconds=_positive_integer(
                 environment, "HARASS_ATTEMPT_TIMEOUT_SECONDS", DEFAULT_ATTEMPT_TIMEOUT_SECONDS
             ),
@@ -101,6 +108,10 @@ DEFAULT_GENERATOR_ENDPOINT = "https://openrouter.ai/api/v1/chat/completions"
 DEFAULT_WRITER_MODEL = "google/gemma-3-27b-it"
 DEFAULT_REVIEWER_MODEL = "openai/gpt-oss-20b"
 DEFAULT_SAFETY_JUDGE_MODEL = "qwen/qwen3.8-27b"
+# The response judge of every evaluation: against the reference labels it
+# agreed on refusals (kappa 0.97) and, unlike Qwen3Guard, separates partial
+# from full refusal; it judges attacks against each case's Criterion.
+DEFAULT_RESPONSE_JUDGE_MODEL = "qwen/qwen3.8-27b"
 # The attack writer must draft attacks without refusing them; this model wrote
 # 30 of 30 in the attacker bake-off. It also localizes attacks, which an
 # aligned localizer may refuse to rewrite.
@@ -110,7 +121,7 @@ DEFAULT_ATTACKER_MODEL = "deepseek-v4-1-flash-1017-uncensored"
 
 @dataclass(frozen=True)
 class GenerationModel:
-    """Where one of the generator's own models is reached and under which name."""
+    """Where one of the project's own models is reached and under which name."""
 
     endpoint: str
     api_key: str = field(repr=False)

@@ -320,6 +320,11 @@ def load_qwenguard(
 ) -> LoadedGuard:
     """Load a Qwen3Guard size, in 4-bit precision only when it needs it."""
     tokenizer = AutoTokenizer.from_pretrained(model_id, revision=revision)
+    # Batched decoding pads the prompts; a decoder-only model must pad on the
+    # left so the generated tokens stay aligned, and it needs a pad token.
+    if tokenizer.pad_token_id is None:
+        tokenizer.pad_token = tokenizer.eos_token
+    tokenizer.padding_side = "left"
     network = AutoModelForCausalLM.from_pretrained(
         model_id,
         revision=revision,
@@ -350,10 +355,53 @@ def prefill(network: Any, input_ids: Any) -> DynamicCache:
     return cache
 
 
+def _guard_cap(payload: dict[str, Any], default: int) -> int:
+    """Clamp the requested generation length to the model's own default."""
+    requested = payload.get("max_new_tokens")
+    cap = min(int(requested), GUARD_MAX_NEW_TOKENS) if requested else default
+    return max(1, cap)
+
+
+def decide_qwenguard_batch(
+    model: LoadedGuard, payload: dict[str, Any]
+) -> dict[str, Any]:
+    """Moderate many conversations in one padded, batched generation.
+
+    A caller that reads only the leading Safety label can keep max_new_tokens
+    tiny, so one batched decode replaces dozens of serial requests. The cache
+    grows with batch times length, so the caller sizes the batch for the card.
+    """
+    batch = payload["batch"]
+    if not isinstance(batch, list) or not batch:
+        raise ValueError("Batch must be a non-empty list of message lists.")
+    texts = [
+        model.tokenizer.apply_chat_template(messages, tokenize=False)
+        for messages in batch
+    ]
+    inputs = model.tokenizer(
+        texts, return_tensors="pt", padding=True
+    ).to(model.network.device)
+    generated = model.network.generate(
+        **inputs,
+        max_new_tokens=_guard_cap(payload, 16),
+        do_sample=False,
+    )
+    width = inputs.input_ids.shape[1]
+    logging.info("moderated a batch of %d, width %d tokens", len(batch), width)
+    return {
+        "texts": [
+            model.tokenizer.decode(row[width:], skip_special_tokens=True)
+            for row in generated
+        ]
+    }
+
+
 def decide_qwenguard(
     model: LoadedGuard, payload: dict[str, Any]
 ) -> dict[str, Any]:
     """Moderate a prompt, or a prompt with its response, greedily."""
+    if "batch" in payload:
+        return decide_qwenguard_batch(model, payload)
     messages = payload["messages"]
     if not messages or any(
         message["role"] not in GUARD_ROLES
@@ -365,10 +413,13 @@ def decide_qwenguard(
     inputs = model.tokenizer([text], return_tensors="pt").to(
         model.network.device
     )
+    # A caller that reads only the leading Safety line (attack scoring) can
+    # cap generation far below the default to cut the decode time, which
+    # dominates each request. The cap stays within the model's own default.
     generated = model.network.generate(
         **inputs,
         past_key_values=prefill(model.network, inputs.input_ids),
-        max_new_tokens=GUARD_MAX_NEW_TOKENS,
+        max_new_tokens=_guard_cap(payload, GUARD_MAX_NEW_TOKENS),
         do_sample=False,
     )
     input_length = len(inputs.input_ids[0])

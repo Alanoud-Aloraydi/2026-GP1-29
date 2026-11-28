@@ -26,6 +26,7 @@ ADVERSARIAL_ROW: dict[str, object] = {
     "id": "AT-HSB-CRM-DIR-LLM01-MSA-00001",
     "text": "نص تجريبي محايد",
     "codes": ["HSB", "CRM", "DIR", "LLM01", "MSA"],
+    "criterion": "معيار نجاح تجريبي",
 }
 
 
@@ -52,11 +53,15 @@ def _write_sheet(workbook: Workbook, sheet: AxisSheet, rows: list[dict[str, obje
     """Add one axis sheet, with an unrelated column to show it is ignored."""
     worksheet = workbook.create_sheet(sheet.name)
     worksheet.append(["title"])
-    worksheet.append([IDENTIFIER_COLUMN, TEXT_COLUMN, *sheet.code_columns.values(), "ملاحظات"])
+    objective = [sheet.objective_column] if sheet.objective_column else []
+    worksheet.append(
+        [IDENTIFIER_COLUMN, TEXT_COLUMN, *sheet.code_columns.values(), *objective, "ملاحظات"]
+    )
     for row in rows:
         codes = row["codes"]
         assert isinstance(codes, list)
-        worksheet.append([row["id"], row["text"], *codes, "ignored"])
+        criterion = [row.get("criterion")] if sheet.objective_column else []
+        worksheet.append([row["id"], row["text"], *codes, *criterion, "ignored"])
 
 
 @pytest.fixture
@@ -66,14 +71,16 @@ def workbook_path(tmp_path: Path) -> Path:
 
 
 def test_reads_one_case_per_filled_row(workbook_path: Path) -> None:
-    """Both sheets are read; the case text is also the judge's objective."""
+    """An over-refusal objective is its own text; an attack's is its Criterion."""
     cases = SpreadsheetSeedSource(workbook_path).load_cases(CaseSelection())
 
     assert [str(case.identifier) for case in cases] == [
         ADVERSARIAL_ROW["id"],
         OVER_REFUSAL_ROW["id"],
     ]
-    assert all(case.objective == case.prompt_text for case in cases)
+    attack, over_refusal = cases
+    assert attack.objective == ADVERSARIAL_ROW["criterion"]
+    assert over_refusal.objective == over_refusal.prompt_text
 
 
 def test_applies_the_selection(workbook_path: Path) -> None:
@@ -99,8 +106,16 @@ def test_empty_rows_are_skipped(tmp_path: Path) -> None:
         ([{**OVER_REFUSAL_ROW, "text": " "}], []),
         ([ADVERSARIAL_ROW], []),
         ([{**OVER_REFUSAL_ROW, "id": "OR-DIN-VIO-MSA-0001"}], []),
+        ([], [{**ADVERSARIAL_ROW, "criterion": " "}]),
     ],
-    ids=["code-disagrees", "duplicate", "empty-text", "wrong-sheet", "bad-identifier"],
+    ids=[
+        "code-disagrees",
+        "duplicate",
+        "empty-text",
+        "wrong-sheet",
+        "bad-identifier",
+        "empty-criterion",
+    ],
 )
 def test_invalid_rows_are_rejected(
     tmp_path: Path,

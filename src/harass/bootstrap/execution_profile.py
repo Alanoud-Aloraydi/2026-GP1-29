@@ -21,7 +21,6 @@ def execution_profile(settings: Settings) -> str:
         *sorted((package / "domain").rglob("*.py")),
         *sorted((package / "infrastructure/pyrit").rglob("*.py")),
         *sorted((package / "infrastructure/dataset").glob("*.py")),
-        package / "infrastructure/http/qwenguard_moderation.py",
         package / "infrastructure/http/generation_judges.py",
         package / "infrastructure/http/model_gateway.py",
         package / "infrastructure/settings.py",

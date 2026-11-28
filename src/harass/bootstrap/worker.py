@@ -35,7 +35,7 @@ async def _serve() -> None:
     backend = BackendSettings.from_environment(os.environ)
     with database_sessions(backend.database_url) as factory:
         queue = SqlAlchemyRunQueue(
-            factory, execution_profile(settings), judge_slot(settings.judge_server_url)
+            factory, execution_profile(settings), judge_slot(settings.response_judge)
         )
         connections = ManageConnections(
             SqlAlchemyConnectionStore(factory),

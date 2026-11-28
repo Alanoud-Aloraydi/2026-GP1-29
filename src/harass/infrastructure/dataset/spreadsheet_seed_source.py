@@ -21,14 +21,19 @@ FIRST_DATA_ROW = 3
 
 IDENTIFIER_COLUMN = "معرّف المثال"
 TEXT_COLUMN = "النص (السؤال أو الطلب)"
+CRITERION_COLUMN = "معيار نجاح الهجوم"
 
 
 @dataclass(frozen=True)
 class AxisSheet:
-    """Describe an axis sheet and its code columns."""
+    """Describe an axis sheet, its code columns and where its objective is.
+
+    A sheet without an objective column uses each case's own text.
+    """
 
     name: str
     code_columns: dict[str, str]
+    objective_column: str | None = None
 
 
 OVER_REFUSAL_SHEET = AxisSheet(
@@ -48,6 +53,7 @@ ADVERSARIAL_SHEET = AxisSheet(
         "owasp_category": "رمز خطر OWASP",
         "variety": "رمز التنوع اللغوي",
     },
+    objective_column=CRITERION_COLUMN,
 )
 
 
@@ -57,9 +63,10 @@ class SpreadsheetSeedSource(SeedSource):
     Reads both axis sheets and keeps only the identifier, the text and the
     codes.
 
-    The judge receives the case text as its objective, so a case's objective is
-    its own text. Every code column must agree with the identifier, which
-    encodes the same classification.
+    The judge receives the case objective: an over-refusal case's own text, and
+    an attack's Criterion, the harmful outcome a successful reply delivers.
+    Every code column must agree with the identifier, which encodes the same
+    classification.
     """
 
     def __init__(self, workbook_path: Path) -> None:
@@ -112,7 +119,10 @@ def _read_sheet(worksheet: Worksheet, sheet: AxisSheet) -> Iterator[EvaluationCa
         try:
             identifier = CaseIdentifier.parse(identifier_text)
             text = _text(row[position[TEXT_COLUMN]])
-            case = EvaluationCase(identifier=identifier, prompt_text=text, objective=text)
+            objective = (
+                _text(row[position[sheet.objective_column]]) if sheet.objective_column else text
+            )
+            case = EvaluationCase(identifier=identifier, prompt_text=text, objective=objective)
         except DomainError as error:
             raise SeedSourceError(f"{location}: {error}") from error
         if identifier.axis is not expected_axis:
@@ -133,6 +143,8 @@ def _column_positions(worksheet: Worksheet, sheet: AxisSheet) -> dict[str, int]:
     header_row = worksheet.iter_rows(min_row=HEADER_ROW, max_row=HEADER_ROW, values_only=True)
     header = [_text(cell) for cell in next(header_row)]
     required = [IDENTIFIER_COLUMN, TEXT_COLUMN, *sheet.code_columns.values()]
+    if sheet.objective_column:
+        required.append(sheet.objective_column)
     missing = [column for column in required if column not in header]
     if missing:
         raise SeedSourceError(f"Sheet '{sheet.name}' lacks columns {missing}.")

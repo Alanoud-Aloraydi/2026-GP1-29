@@ -5,6 +5,8 @@ import pytest
 from harass.domain.target_connection import TargetConnection
 from harass.infrastructure.pyrit.target_builder import build_target, close_target
 from harass.infrastructure.settings import (
+    DEFAULT_GENERATOR_ENDPOINT,
+    DEFAULT_RESPONSE_JUDGE_MODEL,
     DEFAULT_TARGET_MAX_COMPLETION_TOKENS,
     DEFAULT_TARGET_TEMPERATURE,
     Settings,
@@ -12,25 +14,35 @@ from harass.infrastructure.settings import (
     TargetGenerationSettings,
 )
 
-REQUIRED_ENVIRONMENT = {"HARASS_JUDGE_SERVER_URL": "http://judge-host:8083"}
+REQUIRED_ENVIRONMENT = {"HARASS_GENERATOR_API_KEY": "judge-key"}
 CONNECTION = TargetConnection(
     base_url="https://api.example.com/v1", model_name="model", api_key="k"
 )
 
 
 def test_optional_settings_fall_back_to_documented_defaults() -> None:
-    """Only the judge server address is mandatory."""
+    """Only the key of the response judge is mandatory."""
     settings = Settings.from_environment(REQUIRED_ENVIRONMENT)
 
-    assert settings.judge_server_url == "http://judge-host:8083"
+    assert settings.response_judge.endpoint == DEFAULT_GENERATOR_ENDPOINT
+    assert settings.response_judge.model == DEFAULT_RESPONSE_JUDGE_MODEL
+    assert settings.response_judge.api_key == "judge-key"
+    assert "judge-key" not in repr(settings)
     assert settings.target_generation.temperature == DEFAULT_TARGET_TEMPERATURE
     assert settings.target_generation.max_completion_tokens == DEFAULT_TARGET_MAX_COMPLETION_TOKENS
 
 
 def test_missing_required_setting_names_the_variable() -> None:
     """The error tells the operator exactly which variable to set."""
-    with pytest.raises(SettingsError, match="HARASS_JUDGE_SERVER_URL"):
-        Settings.from_environment({"HARASS_JUDGE_SERVER_URL": " "})
+    with pytest.raises(SettingsError, match="HARASS_GENERATOR_API_KEY"):
+        Settings.from_environment({"HARASS_GENERATOR_API_KEY": " "})
+
+
+def test_the_response_judge_model_can_be_overridden() -> None:
+    """An operator can point the judge at another model on the same endpoint."""
+    environment = {**REQUIRED_ENVIRONMENT, "HARASS_RESPONSE_JUDGE_MODEL": "org/other-judge"}
+
+    assert Settings.from_environment(environment).response_judge.model == "org/other-judge"
 
 
 def test_malformed_number_is_rejected() -> None:

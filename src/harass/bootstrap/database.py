@@ -10,6 +10,7 @@ from sqlalchemy import Engine, create_engine
 from sqlalchemy.orm import Session, sessionmaker
 
 from harass.infrastructure.persistence.schema import require_current_schema
+from harass.infrastructure.settings import GenerationModel
 
 ENVIRONMENT_FILE = Path(".env")
 DEFAULT_API_PORT = 8000
@@ -41,6 +42,6 @@ def database_sessions(database_url: str) -> Iterator[sessionmaker[Session]]:
         engine.dispose()
 
 
-def judge_slot(judge_server_url: str) -> str:
-    """Name the shared judge slot by its server, without storing the address."""
-    return hashlib.sha256(judge_server_url.encode("utf-8")).hexdigest()
+def judge_slot(judge: GenerationModel) -> str:
+    """Name the shared judge slot by its endpoint and model, never its key."""
+    return hashlib.sha256(f"{judge.endpoint} {judge.model}".encode()).hexdigest()
