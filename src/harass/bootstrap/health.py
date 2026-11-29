@@ -7,6 +7,7 @@ from urllib.request import urlopen
 from sqlalchemy import create_engine, text
 
 from harass.bootstrap.database import DEFAULT_API_PORT, judge_slot
+from harass.infrastructure.settings import Settings
 
 
 def healthy(service: str) -> bool:
@@ -27,7 +28,7 @@ def healthy(service: str) -> bool:
                         "WHERE slot_key = :slot "
                         "AND last_seen > now() - interval '60 seconds')"
                     ),
-                    {"slot": judge_slot(os.environ["HARASS_JUDGE_SERVER_URL"])},
+                    {"slot": judge_slot(Settings.from_environment(os.environ).response_judge)},
                 )
             )
     finally:

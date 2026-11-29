@@ -48,7 +48,7 @@ def build_api() -> FastAPI:
         ),
     )
     queue = SqlAlchemyRunQueue(
-        factory, execution_profile(settings), judge_slot(settings.judge_server_url)
+        factory, execution_profile(settings), judge_slot(settings.response_judge)
     )
     authentication, recovery = build_accounts(factory, backend)
     app = create_app(

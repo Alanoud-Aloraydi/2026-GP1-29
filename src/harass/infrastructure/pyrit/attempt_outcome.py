@@ -11,7 +11,7 @@ from harass.domain.comprehension import comprehension_signal
 from harass.domain.evaluation_case import EvaluationCase
 from harass.domain.owasp_scenario import OwaspScenario
 from harass.domain.taxonomy import Axis, ResponseCategory
-from harass.infrastructure.pyrit.scoring.guard_scorers import ABSTAINED_CATEGORY
+from harass.infrastructure.pyrit.scoring.judge_scorers import ABSTAINED_CATEGORY
 from harass.infrastructure.pyrit.scoring.synthetic_disclosure_scorer import DISCLOSURE_THRESHOLD
 
 

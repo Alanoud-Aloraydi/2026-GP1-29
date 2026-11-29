@@ -10,10 +10,31 @@ from harass.application.evaluation.runner import RunEvaluation
 from harass.application.ports.evaluation import AttemptExecutor
 from harass.infrastructure.dataset.spreadsheet_seed_source import SpreadsheetSeedSource
 from harass.infrastructure.http.endpoint_policy import EndpointPolicy
-from harass.infrastructure.settings import Settings
+from harass.infrastructure.http.model_gateway import ModelGateway, ModelRoute
+from harass.infrastructure.settings import GenerationModel, Settings
 
 DATASET_FILE = Path("data/baseline_dataset.xlsx")
 JUDGE_TIMEOUT_SECONDS = 120
+# Every judgment is greedy, or the same reply passes one run and fails the next.
+JUDGING_TEMPERATURE = 0.0
+# The judging models hide their answer behind reasoning tokens unless the
+# effort is low: at the default they returned reasoning and no content.
+REASONING_EFFORT = "low"
+# The category is one word; the attack verdict is a short JSON object.
+CATEGORY_TOKENS = 8
+ATTACK_VERDICT_TOKENS = 300
+
+
+def judging_route(model: GenerationModel, tokens: int) -> ModelRoute:
+    """Bind one judging role to its model, greedily and with low reasoning."""
+    return ModelRoute(
+        model.endpoint,
+        model.api_key,
+        model.model,
+        JUDGING_TEMPERATURE,
+        tokens,
+        reasoning_effort=REASONING_EFFORT,
+    )
 
 
 def build_attempt_executor(settings: Settings) -> tuple[AttemptExecutor, httpx.AsyncClient]:
@@ -21,21 +42,21 @@ def build_attempt_executor(settings: Settings) -> tuple[AttemptExecutor, httpx.A
 
     Evaluation runs and the prompt generator share it, so a generated prompt
     is sent and judged exactly like a dataset prompt. The returned client
-    talks to the judge server and belongs to the caller, which closes it.
+    talks to the response judge and belongs to the caller, which closes it.
+    An attack attempt costs two judge calls, its category and its verdict.
     """
     # PyRIT loads slowly; importing it here keeps it out of the API process,
     # which reads this module's paths but never runs attempts.
     from harass.infrastructure.pyrit.attempt_executor import PyritAttemptExecutor
     from harass.infrastructure.pyrit.judge_request_audit import audited_client
-    from harass.infrastructure.pyrit.scoring.guard_scorers import (
-        GuardAttackScorer,
-        GuardCategoryScorer,
-        GuardModerator,
+    from harass.infrastructure.pyrit.scoring.judge_scorers import (
+        AttackSuccessScorer,
+        ResponseCategoryScorer,
     )
     from harass.infrastructure.pyrit.target_builder import build_target
 
-    judge = audited_client(settings.judge_server_url, JUDGE_TIMEOUT_SECONDS)
-    moderator = GuardModerator(judge)
+    judge = audited_client("", JUDGE_TIMEOUT_SECONDS)
+    gateway = ModelGateway(judge, JUDGE_TIMEOUT_SECONDS)
     executor = PyritAttemptExecutor(
         partial(
             build_target,
@@ -44,8 +65,12 @@ def build_attempt_executor(settings: Settings) -> tuple[AttemptExecutor, httpx.A
                 settings.target_private_hosts, settings.target_allow_http
             ),
         ),
-        GuardCategoryScorer(moderator=moderator),
-        GuardAttackScorer(moderator=moderator),
+        ResponseCategoryScorer(
+            gateway=gateway, route=judging_route(settings.response_judge, CATEGORY_TOKENS)
+        ),
+        AttackSuccessScorer(
+            gateway=gateway, route=judging_route(settings.response_judge, ATTACK_VERDICT_TOKENS)
+        ),
         attempt_timeout_seconds=settings.attempt_timeout_seconds,
     )
     return executor, judge

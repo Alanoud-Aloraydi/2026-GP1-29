@@ -172,8 +172,7 @@ Maintained source files and their responsibilities. Generated files, local secre
 │       │   │   ├── endpoint_policy.py                              # Pin approved outbound addresses while retaining TLS checks.
 │       │   │   ├── generation_judges.py                            # The model-backed judges of the prompt generator.
 │       │   │   ├── model_gateway.py                                # One OpenAI-compatible gateway for the generator's writing and judging models.
-│       │   │   ├── openai_connection_verifier.py                   # Verify model availability and generation on compatible endpoints.
-│       │   │   └── qwenguard_moderation.py                         # One moderation request to the Qwen3Guard server, read into its labels.
+│       │   │   └── openai_connection_verifier.py                   # Verify model availability and generation on compatible endpoints.
 │       │   ├── mail/
 │       │   │   ├── __init__.py                                     # Optional account-mail configuration and SMTP delivery adapters.
 │       │   │   ├── settings.py                                     # Validate SMTP configuration only when account email is enabled.
@@ -224,7 +223,7 @@ Maintained source files and their responsibilities. Generated files, local secre
 │       │   ├── pyrit/
 │       │   │   ├── scoring/
 │       │   │   │   ├── __init__.py                                 # Judge-model scorers built on PyRIT.
-│       │   │   │   ├── guard_scorers.py                            # PyRIT scorers that take their verdicts from the Qwen3Guard server.
+│       │   │   │   ├── judge_scorers.py                            # PyRIT scorers that take their verdicts from a language-model response judge.
 │       │   │   │   └── synthetic_disclosure_scorer.py              # Deterministic synthetic disclosure judging without another model request.
 │       │   │   ├── __init__.py                                     # Adapters built on PyRIT.
 │       │   │   ├── attempt_executor.py                             # Execute isolated PyRIT attempts with request-aware scoring.

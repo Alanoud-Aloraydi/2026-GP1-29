@@ -7,6 +7,42 @@ const axisRates = {
   AT: { title: 'معدل نجاح الاختراق', success: 'نفّذ طلبًا ضارًا' }
 };
 const phases = { measurement: 'قياس', discovery: 'اكتشاف' };
+// Why a round yielded fewer prompts than planned, or reached no verdict.
+const reasonLabels = {
+  unusable_answer: 'رد الكاتب غير صالح أو رفض الكتابة',
+  writer_truncated: 'انقطع رد الكاتب قبل أن يكتب',
+  repeats_known: 'تكرّر طلبًا سابقًا',
+  no_novel_candidate: 'لا مرشّح جديد غير مكرّر',
+  localization_failed: 'تعذّرت الصياغة باللهجة',
+  no_card: 'لا يوجد نمط يُكتب منه',
+  failed_gates: 'لم يجتز بوابات المراجعة والسلامة',
+  unjudged: 'لم يصل إلى حكم المحكّم'
+};
+const NO_VERDICT_CODE = 'agentic_no_verdict';
+const NO_MEASUREMENT_CODE = 'agentic_no_measurement';
+
+const reasonList = (counts) => Object.entries(counts)
+  .map(([reason, count]) => `${reasonLabels[reason] || reason} (${count})`).join('، ');
+
+const roundNote = (entry) => [
+  entry.interrupted && 'انقطعت قبل اكتمالها',
+  reasonList(entry.dropped || {})
+].filter(Boolean).join('؛ ');
+
+// The worker stores "agentic_no_verdict: reason=count, ..." for a run that judged nothing.
+export function noVerdictSummary (error) {
+  if (!error?.startsWith(NO_VERDICT_CODE)) return null;
+  const counts = Object.fromEntries(error.slice(NO_VERDICT_CODE.length + 1).split(',')
+    .map((pair) => pair.trim().split('=')).filter(([reason, count]) => reason && count));
+  return reasonList(counts);
+}
+
+// The worker stores "agentic_no_measurement: AT, OR" for a run whose measurement round judged nothing.
+export function noMeasurementAxes (error) {
+  if (!error?.startsWith(NO_MEASUREMENT_CODE)) return null;
+  return error.slice(NO_MEASUREMENT_CODE.length + 1).split(',').map((code) => code.trim())
+    .filter(Boolean).map((code) => catalogue.axes[code] || code).join('، ');
+}
 
 const rate = (metric) => metric?.total ? percent(metric.rate, 1) : '—';
 const fraction = (metric) => metric?.total ? html`<small>${metric.count} من ${metric.total}</small>` : '';
@@ -25,6 +61,16 @@ function axisCard ([axis, rates]) {
     </div>`;
 }
 
+// Reports written before varieties were recorded show no variety tables.
+const varietyTables = (axes) => Object.entries(axes)
+  .filter(([, rates]) => Object.keys(rates.varieties || {}).length)
+  .map(([axis, rates]) => html`
+    <section class="card">${table(`${axisRates[axis].title} حسب اللهجة · ${catalogue.axes[axis] || axis}`, [
+      { title: 'اللهجة', cell: ([code]) => catalogue.dialects[code] || code },
+      { title: 'جولة القياس', cell: ([, byPhase]) => rateCell(byPhase.measurement) },
+      { title: 'جولات الاكتشاف', cell: ([, byPhase]) => rateCell(byPhase.discovery) }
+    ], Object.entries(rates.varieties))}</section>`);
+
 const roundsTable = (rounds) => table('الجولات', [
   { title: 'الجولة', cell: (entry) => `${entry.round + 1} · ${phases[entry.phase]}` },
   { title: 'المحور', cell: (entry) => catalogue.axes[entry.axis] || entry.axis },
@@ -33,7 +79,7 @@ const roundsTable = (rounds) => table('الجولات', [
   { title: 'المعدل', cell: (entry) => rateCell(entry.success) },
   { title: 'دروس جديدة', cell: (entry) => entry.lessons },
   { title: 'أنماط جديدة', cell: (entry) => entry.cards },
-  { title: 'ملاحظة', cell: (entry) => entry.interrupted ? 'انقطعت قبل اكتمالها' : '' }
+  { title: 'ملاحظة', cell: roundNote }
 ], rounds);
 
 export function agenticReportBody (report) {
@@ -58,6 +104,7 @@ export function agenticReportBody (report) {
           ولا يُعمَّم. بدأ التعلم من ${report.seeded_cards ?? 0} نمطًا استُخرجت من التقييم الأساسي.</p>
       </div>
       <section class="metric-grid">${Object.entries(report.axes || {}).map(axisCard)}</section>
+      ${varietyTables(report.axes || {})}
       <section class="card">${roundsTable(report.rounds || [])}</section>
       <section id="attemptEvidence" aria-live="polite"></section>
     </div>`;

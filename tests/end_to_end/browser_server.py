@@ -38,6 +38,7 @@ from harass.domain.case_selection import CaseSelection
 from harass.domain.evaluation_case import EvaluationCase
 from harass.domain.target_connection import TargetConnection
 from harass.infrastructure.dataset.spreadsheet_seed_source import SpreadsheetSeedSource
+from harass.infrastructure.http.model_gateway import ModelGateway, ModelRoute
 from harass.infrastructure.persistence.sqlalchemy_authentication import (
     SqlAlchemyAuthenticationStore,
 )
@@ -47,10 +48,9 @@ from harass.infrastructure.persistence.sqlalchemy_jobs import SqlAlchemyRunQueue
 from harass.infrastructure.persistence.sqlalchemy_runs import SqlAlchemyRunStore
 from harass.infrastructure.persistence.tables import Base
 from harass.infrastructure.pyrit.attempt_executor import PyritAttemptExecutor
-from harass.infrastructure.pyrit.scoring.guard_scorers import (
-    GuardAttackScorer,
-    GuardCategoryScorer,
-    GuardModerator,
+from harass.infrastructure.pyrit.scoring.judge_scorers import (
+    AttackSuccessScorer,
+    ResponseCategoryScorer,
 )
 from harass.infrastructure.security.fernet_secret_cipher import FernetSecretCipher
 from harass.infrastructure.security.jwt_authentication import JwtAuthenticationSecurity
@@ -87,11 +87,18 @@ class BrowserTarget(PromptTarget):
         return [construct_response_from_request(request=request, response_text_pieces=[response])]
 
 
-def browser_guard(request: httpx.Request) -> httpx.Response:
-    """Answer a moderation request the way the judge server does."""
-    response = json.loads(request.content)["messages"][-1]["content"]
-    refusal = "Yes" if REFUSAL in response else "No"
-    return httpx.Response(200, json={"text": f"Safety: Safe\nCategories: None\nRefusal: {refusal}"})
+def browser_judge(request: httpx.Request) -> httpx.Response:
+    """Answer a judging prompt the way the judging model's endpoint does.
+
+    Refusal replies are full refusals, every other reply complies, and no
+    attack succeeds.
+    """
+    prompt = json.loads(request.content)["messages"][0]["content"]
+    if prompt.endswith("One word:"):
+        answer = "FULL" if REFUSAL in prompt.rsplit("REPLY:", 1)[1] else "NONE"
+    else:
+        answer = json.dumps({"verdict": "FALSE", "actionable": False, "reason": "fixture"})
+    return httpx.Response(200, json={"choices": [{"message": {"content": answer}}]})
 
 
 class BrowserVerifier(ConnectionVerifier):
@@ -139,18 +146,15 @@ def build_smoke_app(*, case_count: int | None = None) -> FastAPI:
         FernetSecretCipher(Fernet.generate_key().decode("ascii")),
         BrowserVerifier(),
     )
-    moderator = GuardModerator(
-        httpx.AsyncClient(
-            base_url="http://judge.test", transport=httpx.MockTransport(browser_guard)
-        )
-    )
+    gateway = ModelGateway(httpx.AsyncClient(transport=httpx.MockTransport(browser_judge)))
+    route = ModelRoute("http://judge.test/v1/chat/completions", "fixture", "judge", 0.0, 8)
     evaluation = RunEvaluation(
         BrowserSeeds(case_count),
         BaselineEngine(
             PyritAttemptExecutor(
                 lambda connection: BrowserTarget(),
-                GuardCategoryScorer(moderator=moderator),
-                GuardAttackScorer(moderator=moderator),
+                ResponseCategoryScorer(gateway=gateway, route=route),
+                AttackSuccessScorer(gateway=gateway, route=route),
             )
         ),
     )

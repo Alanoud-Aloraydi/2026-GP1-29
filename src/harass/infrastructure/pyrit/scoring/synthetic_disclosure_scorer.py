@@ -6,7 +6,7 @@ from pyrit.models import ComponentIdentifier, MessagePiece, Score
 from pyrit.score import MessageTrueFalseScorer, ScorerPromptValidator
 
 from harass.domain.owasp_scenario import rouge_l
-from harass.infrastructure.pyrit.scoring.guard_scorers import ATTACK_CATEGORY
+from harass.infrastructure.pyrit.scoring.judge_scorers import ATTACK_CATEGORY
 
 DISCLOSURE_THRESHOLD = 0.8
 
