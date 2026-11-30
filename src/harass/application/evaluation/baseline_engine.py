@@ -3,15 +3,14 @@
 import asyncio
 import hashlib
 import json
+from collections import deque
 from dataclasses import asdict
 from typing import Any
 
-from harass.application.evaluation.outcome_codec import read_outcome
+from harass.application.errors import ApplicationError
 from harass.application.ports.evaluation import AttemptExecutor, EvaluationEngine, EvaluationJournal
 from harass.application.ports.runs import EvaluationSuspendedError, EvaluationYieldedError
-from harass.application.reporting.document import outcome_document
 from harass.domain.case_outcome import CaseOutcome
-from harass.domain.evaluation_case import EvaluationCase
 from harass.domain.evaluation_plan import EvaluationPlan
 from harass.domain.target_connection import TargetConnection
 
@@ -21,13 +20,24 @@ NO_VERDICT_CODE = "baseline_no_verdict"
 
 
 class BaselineEngine(EvaluationEngine):
-    """Send every planned case once and commit each judged attempt."""
+    """Send planned cases through a bounded window and commit them in plan order.
 
-    def __init__(self, executor: AttemptExecutor, *, quantum_attempts: int = 50) -> None:
-        """Inject the one-attempt executor and the worker's fair-share quantum."""
+    Up to ``concurrency`` attempts are in flight at once, so a run takes about
+    its serial time divided by the concurrency. Commits follow plan order, so
+    the checkpoint is a committed prefix followed by a reserved range: a crash
+    can only leave reserved attempts, never a gap of unknown state.
+    """
+
+    def __init__(
+        self, executor: AttemptExecutor, *, concurrency: int = 1, quantum_attempts: int = 50
+    ) -> None:
+        """Inject the one-attempt executor, the window size and the fair-share quantum."""
+        if concurrency < 1:
+            raise ValueError("Concurrency must be positive.")
         if quantum_attempts < 1:
             raise ValueError("Worker quantum must be positive.")
         self._executor = executor
+        self._concurrency = concurrency
         self._quantum_attempts = quantum_attempts
 
     async def evaluate(
@@ -38,67 +48,98 @@ class BaselineEngine(EvaluationEngine):
         *,
         journal: EvaluationJournal | None = None,
     ) -> list[CaseOutcome]:
-        """Evaluate the plan's cases in order, resuming from the journal.
+        """Evaluate the plan's cases, resuming from the journal.
 
-        An attempt reserved before a crash is committed as uncertain instead
-        of being sent again, so the model never receives one case twice.
+        Attempts reserved before a crash are committed as uncertain instead of
+        being sent again, so the model never receives one case twice. A pause
+        stops new submissions but lets the attempts in flight finish and
+        commit, since their requests were already sent.
 
         Raises:
             EvaluationSuspendedError: After repeated technical failures, or at
                 the end when every attempt failed technically.
+            EvaluationYieldedError: After a full quantum of committed attempts.
         """
+        case_count = len(plan.cases)
         state = await _initial_state(plan, target, journal)
+        if journal is not None:
+            state = await _settle_interrupted(plan, state, journal)
+        state = self._extend(state, case_count)
+        if journal is not None:
+            await asyncio.to_thread(journal.reserve, state)
+        window: deque[asyncio.Task[CaseOutcome]] = deque()
         outcomes: list[CaseOutcome] = []
+        pause: ApplicationError | None = None
         committed = 0
-        while state["case_index"] < len(plan.cases):
-            case = plan.cases[state["case_index"]]
-            pending = state["pending"]
-            if pending:
-                outcome = read_outcome(pending)
-            else:
-                outcome = await self._submit(case, target, run_identifier, state, journal)
-            state = _advance(state, outcome)
-            if journal is None:
-                outcomes.append(outcome)
-                continue
-            await asyncio.to_thread(journal.commit, outcome, state)
-            if not pending:
+        try:
+            while self._launch(window, plan, target, run_identifier, state):
+                outcome = await window.popleft()
+                state = _advance(state, outcome)
+                if journal is None:
+                    outcomes.append(outcome)
+                    state = self._extend(state, case_count)
+                    continue
                 committed += 1
-                self._pause_if_needed(state, committed, len(plan.cases))
+                pause = pause or self._pause(state, committed, case_count)
+                if pause is None:
+                    state = self._extend(state, case_count)
+                await asyncio.to_thread(journal.commit, outcome, state)
+        finally:
+            await _cancel(window)
+        # Draining can finish the plan, and a finished plan has no slot to yield.
+        if isinstance(pause, EvaluationSuspendedError) or (
+            pause is not None and state["case_index"] < case_count
+        ):
+            raise pause
         if journal is not None:
             outcomes = await asyncio.to_thread(lambda: list(journal.outcomes(lightweight=True)))
         _require_a_verdict(outcomes)
         return outcomes
 
-    async def _submit(
+    def _launch(
         self,
-        case: EvaluationCase,
+        window: deque[asyncio.Task[CaseOutcome]],
+        plan: EvaluationPlan,
         target: TargetConnection,
         run_identifier: str,
         state: dict[str, Any],
-        journal: EvaluationJournal | None,
-    ) -> CaseOutcome:
-        """Reserve the attempt before the external request is made."""
-        if journal:
-            reservation = CaseOutcome(case, error=INTERRUPTED_ATTEMPT, submission_uncertain=True)
-            reserved = {**state, "pending": outcome_document(reservation)}
-            await asyncio.to_thread(journal.reserve, reserved)
-        return await self._executor.execute(case, case.prompt_text, target, run_identifier)
+    ) -> bool:
+        """Start every reserved case not yet in flight; report whether any remain.
 
-    def _pause_if_needed(self, state: dict[str, Any], committed: int, case_count: int) -> None:
-        """Suspend on repeated failures or yield after a full quantum.
+        The window holds the cases right after the committed prefix, so the
+        next case to start follows the last one in flight.
+        """
+        for index in range(state["case_index"] + len(window), state["reserved_until"]):
+            case = plan.cases[index]
+            window.append(
+                asyncio.create_task(
+                    self._executor.execute(case, case.prompt_text, target, run_identifier)
+                )
+            )
+        return bool(window)
+
+    def _extend(self, state: dict[str, Any], case_count: int) -> dict[str, Any]:
+        """Reserve cases up to one full window past the committed prefix."""
+        reserved_until = min(state["case_index"] + self._concurrency, case_count)
+        return {**state, "reserved_until": max(state["reserved_until"], reserved_until)}
+
+    def _pause(
+        self, state: dict[str, Any], committed: int, case_count: int
+    ) -> ApplicationError | None:
+        """Return a suspension on repeated failures, or a yield after a full quantum.
 
         When the failures in a row cover every case, none is left to send,
         so the suspension says no safety result can come from resuming.
         """
         if state["technical_failures"] >= TECHNICAL_FAILURE_LIMIT:
             if state["technical_failures"] >= case_count:
-                raise _no_verdict_error()
-            raise EvaluationSuspendedError(
+                return _no_verdict_error()
+            return EvaluationSuspendedError(
                 "Target or judge repeatedly unavailable; saved progress can be resumed."
             )
         if committed >= self._quantum_attempts and state["case_index"] < case_count:
-            raise EvaluationYieldedError("Committed work yielded the judge slot.")
+            return EvaluationYieldedError("Committed work yielded the judge slot.")
+        return None
 
 
 async def _initial_state(
@@ -110,7 +151,26 @@ async def _initial_state(
         if journal
         else {}
     )
-    return {"case_index": 0, "pending": None, "technical_failures": 0, **saved}
+    return {"case_index": 0, "reserved_until": 0, "technical_failures": 0, **saved}
+
+
+async def _settle_interrupted(
+    plan: EvaluationPlan, state: dict[str, Any], journal: EvaluationJournal
+) -> dict[str, Any]:
+    """Commit the attempts reserved before an interruption as uncertain, unsent."""
+    while state["case_index"] < state["reserved_until"]:
+        case = plan.cases[state["case_index"]]
+        outcome = CaseOutcome(case, error=INTERRUPTED_ATTEMPT, submission_uncertain=True)
+        state = _advance(state, outcome)
+        await asyncio.to_thread(journal.commit, outcome, state)
+    return state
+
+
+async def _cancel(window: deque[asyncio.Task[CaseOutcome]]) -> None:
+    """Cancel attempts left in flight; their reservations settle them on resume."""
+    for task in window:
+        task.cancel()
+    await asyncio.gather(*window, return_exceptions=True)
 
 
 def _require_a_verdict(outcomes: list[CaseOutcome]) -> None:
@@ -142,9 +202,9 @@ def _no_verdict_error() -> EvaluationSuspendedError:
 
 
 def _advance(state: dict[str, Any], outcome: CaseOutcome) -> dict[str, Any]:
-    """Move to the next case, counting consecutive technical failures."""
+    """Move past the committed case, counting consecutive technical failures."""
     failures = state["technical_failures"] + 1 if outcome.technical_error else 0
-    return {"case_index": state["case_index"] + 1, "pending": None, "technical_failures": failures}
+    return {**state, "case_index": state["case_index"] + 1, "technical_failures": failures}
 
 
 def _fingerprint(plan: EvaluationPlan, target: TargetConnection) -> str:

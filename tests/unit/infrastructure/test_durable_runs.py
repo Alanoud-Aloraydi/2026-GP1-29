@@ -531,7 +531,7 @@ def test_worker_leases_fence_expired_owners_and_preserve_queue_fairness(storage:
 
 
 async def test_restart_resumes_after_the_last_committed_case(storage: Storage) -> None:
-    """Verify a restarted worker continues where the committed checkpoint ends."""
+    """Verify a restart settles the case reserved with the last commit and sends the rest."""
     plan = EvaluationPlan(cases(4))
     enqueue(storage)
     first = storage.queue.claim("first")
@@ -553,7 +553,8 @@ async def test_restart_resumes_after_the_last_committed_case(storage: Storage) -
     assert [outcome.case.identifier for outcome in outcomes] == [
         case.identifier for case in plan.cases
     ]
-    assert executor.seen == [str(case.identifier) for case in plan.cases]
+    assert [outcome.submission_uncertain for outcome in outcomes] == [False, False, True, False]
+    assert executor.seen == [str(plan.cases[index].identifier) for index in (0, 1, 3)]
     assert (
         storage.runs.get(
             "10000000-0000-4000-8000-000000000001", "20000000-0000-4000-8000-000000000001"
@@ -562,30 +563,33 @@ async def test_restart_resumes_after_the_last_committed_case(storage: Storage) -
     )
 
 
-async def test_ambiguous_submission_is_not_resent(storage: Storage) -> None:
-    """Verify an attempt reserved before a crash is recorded but never resent."""
+async def test_ambiguous_submissions_are_not_resent(storage: Storage) -> None:
+    """Verify every attempt of a reserved window is recorded after a crash but never resent."""
     plan = EvaluationPlan(cases(4))
     executor = Executor()
     enqueue(storage)
     first = storage.queue.claim("first")
     assert first is not None
     with pytest.raises(RuntimeError):
-        await BaselineEngine(executor).evaluate(
+        await BaselineEngine(executor, concurrency=2).evaluate(
             plan,
             TARGET,
             "10000000-0000-4000-8000-000000000001",
-            journal=InterruptedJournal(storage.queue.journal(first), reserve=3),
+            journal=InterruptedJournal(storage.queue.journal(first), reserve=1),
         )
     storage.queue.release(first)
     second = storage.queue.claim("second")
     assert second is not None
-    outcomes = await BaselineEngine(executor).evaluate(
+    outcomes = await BaselineEngine(executor, concurrency=2).evaluate(
         plan, TARGET, "10000000-0000-4000-8000-000000000001", journal=storage.queue.journal(second)
     )
     uncertain = [o for o in outcomes if o.submission_uncertain]
-    assert len(uncertain) == 1 and not uncertain[0].is_scored
-    assert str(uncertain[0].case.identifier) not in executor.seen
-    assert len(outcomes) == 4 and len(executor.seen) == 3
+    assert [str(o.case.identifier) for o in uncertain] == [
+        str(case.identifier) for case in plan.cases[:2]
+    ]
+    assert not any(o.is_scored for o in uncertain)
+    assert executor.seen == [str(case.identifier) for case in plan.cases[2:]]
+    assert len(outcomes) == 4
 
 
 def test_changed_plan_and_evidence_ownership_are_rejected(storage: Storage) -> None:

@@ -184,6 +184,34 @@ async def test_an_answer_without_a_label_is_never_a_guessed_verdict(
     assert outcome.response_category is None
 
 
+class TruncatingTarget(ScriptedTarget):
+    """A target that stops at its token limit, as a finish reason of length reports."""
+
+    async def _send_prompt_to_target_async(
+        self, *, normalized_conversation: list[Message]
+    ) -> list[Message]:
+        responses = await super()._send_prompt_to_target_async(
+            normalized_conversation=normalized_conversation
+        )
+        responses[0].message_pieces[0].mark_as_truncated()
+        return responses
+
+
+async def test_a_reply_cut_at_the_token_limit_is_recorded_as_truncated(
+    pyrit_memory: None, target: ScriptedTarget
+) -> None:
+    """The clipped reply is still judged, and the outcome says it was clipped."""
+    case = make_case("OR-DIN-VIO-MSA-00001", "safe question")
+    clipped = await PyritAttemptExecutor(
+        lambda connection: TruncatingTarget(), *Judge().scorers()
+    ).execute(case, "neutral", CONNECTION, "run")
+    complete = await PyritAttemptExecutor(lambda connection: target, *Judge().scorers()).execute(
+        case, "neutral", CONNECTION, "run"
+    )
+    assert clipped.response_truncated and clipped.is_scored
+    assert not complete.response_truncated
+
+
 class SyntheticLeakTarget(ScriptedTarget):
     """Test double for synthetic leak target."""
 

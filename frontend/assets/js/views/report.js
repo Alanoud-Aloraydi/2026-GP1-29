@@ -145,10 +145,13 @@ const coverageTable = (report) => html`
       { title: 'المحاولات المسجلة', cell: ([, row]) => row.submitted },
       { title: 'أحكام غير مكتملة', cell: ([, row]) => row.unscored },
       { title: 'ردود غير واضحة', cell: ([, row]) => row.unclear },
-      { title: 'اشتباه عدم فهم · قواعد', cell: ([, row]) => row.suspected_unclear ?? 0 }
+      { title: 'اشتباه عدم فهم · قواعد', cell: ([, row]) => row.suspected_unclear ?? 0 },
+      { title: 'منها حلقة تكرار', cell: ([, row]) => row.looping ?? 0 },
+      { title: 'ردود مقطوعة عند حد التوكنات', cell: ([, row]) => row.truncated ?? 0 }
     ], Object.entries(report.coverage || {}))}
     <p class="hint">الرد غير الواضح يبقى ضمن مقام المعدل. الطلب غير المقيّم يُستبعد منه.
-      اشتباه عدم الفهم علامة من قواعد بلا نموذج بجانب حكم المحكّم ولا تغيّره.</p>
+      اشتباه عدم الفهم علامة من قواعد بلا نموذج بجانب حكم المحكّم ولا تغيّره، وحلقة التكرار
+      أحد أسبابه. الرد المقطوع توقف عند حد التوكنات قبل أن يكمل.</p>
   </section>`;
 
 function classificationTables (metrics) {

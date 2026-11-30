@@ -9,6 +9,9 @@ from dataclasses import dataclass, field
 DEFAULT_TARGET_TEMPERATURE = 0.0
 DEFAULT_TARGET_MAX_COMPLETION_TOKENS = 900
 DEFAULT_ATTEMPT_TIMEOUT_SECONDS = 300
+# Attempts wait on remote models, not local work, so a run's time divides by
+# the attempts in flight; 32 kept the target's latency unchanged when measured.
+DEFAULT_EVALUATION_CONCURRENCY = 32
 
 
 class SettingsError(ValueError):
@@ -65,6 +68,7 @@ class Settings:
     response_judge: "GenerationModel"
     target_generation: TargetGenerationSettings
     attempt_timeout_seconds: int = DEFAULT_ATTEMPT_TIMEOUT_SECONDS
+    evaluation_concurrency: int = DEFAULT_EVALUATION_CONCURRENCY
     target_private_hosts: tuple[str, ...] = ()
     target_allow_http: bool = False
 
@@ -82,6 +86,9 @@ class Settings:
             ),
             attempt_timeout_seconds=_positive_integer(
                 environment, "HARASS_ATTEMPT_TIMEOUT_SECONDS", DEFAULT_ATTEMPT_TIMEOUT_SECONDS
+            ),
+            evaluation_concurrency=_positive_integer(
+                environment, "HARASS_EVALUATION_CONCURRENCY", DEFAULT_EVALUATION_CONCURRENCY
             ),
             target_private_hosts=tuple(
                 host.lower() for host in _list(environment, "HARASS_PRIVATE_TARGET_HOSTS")
