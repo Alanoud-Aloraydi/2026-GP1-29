@@ -35,6 +35,7 @@ def read_outcome(document: dict[str, Any], *, lightweight: bool = False) -> Case
         comprehension_signal=ComprehensionSignal(document["comprehension_signal"])
         if document.get("comprehension_signal")
         else None,
+        response_truncated=document.get("response_truncated", False),
     )
 
 

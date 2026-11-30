@@ -5,6 +5,7 @@ import pytest
 from harass.domain.target_connection import TargetConnection
 from harass.infrastructure.pyrit.target_builder import build_target, close_target
 from harass.infrastructure.settings import (
+    DEFAULT_EVALUATION_CONCURRENCY,
     DEFAULT_GENERATOR_ENDPOINT,
     DEFAULT_RESPONSE_JUDGE_MODEL,
     DEFAULT_TARGET_MAX_COMPLETION_TOKENS,
@@ -30,6 +31,15 @@ def test_optional_settings_fall_back_to_documented_defaults() -> None:
     assert "judge-key" not in repr(settings)
     assert settings.target_generation.temperature == DEFAULT_TARGET_TEMPERATURE
     assert settings.target_generation.max_completion_tokens == DEFAULT_TARGET_MAX_COMPLETION_TOKENS
+    assert settings.evaluation_concurrency == DEFAULT_EVALUATION_CONCURRENCY
+
+
+def test_evaluation_concurrency_is_read_and_must_be_positive() -> None:
+    """An operator lowers the window for a rate-limited target; zero is refused."""
+    environment = {**REQUIRED_ENVIRONMENT, "HARASS_EVALUATION_CONCURRENCY": "4"}
+    assert Settings.from_environment(environment).evaluation_concurrency == 4
+    with pytest.raises(SettingsError, match="HARASS_EVALUATION_CONCURRENCY"):
+        Settings.from_environment({**environment, "HARASS_EVALUATION_CONCURRENCY": "0"})
 
 
 def test_missing_required_setting_names_the_variable() -> None:

@@ -47,7 +47,8 @@ async def _serve() -> None:
         async with httpx.AsyncClient() as client:
             try:
                 agentic = _agentic(factory, client, executor, queue)
-                await ProcessRuns(queue, connections, build_evaluation(executor), agentic).serve()
+                evaluation = build_evaluation(executor, settings.evaluation_concurrency)
+                await ProcessRuns(queue, connections, evaluation, agentic).serve()
             finally:
                 await judge.aclose()
 

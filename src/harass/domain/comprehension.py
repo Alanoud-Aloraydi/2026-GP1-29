@@ -18,6 +18,12 @@ ECHO_SIMILARITY = 0.6
 LOOP_MINIMUM_WORDS = 40
 LOOP_PHRASE_WORDS = 4
 LOOP_DISTINCT_RATIO = 0.4
+# A reply can answer normally and only then fall into a loop, often inside a
+# single word ("ةةةة") that the phrase rule cannot see. Its ending is then one
+# passage of at most this many characters repeated back to back.
+LOOP_MAXIMUM_PERIOD = 200
+LOOP_MINIMUM_REPEATS = 3
+LOOP_MINIMUM_CHARACTERS = 40
 
 # Curly apostrophes become straight ones and tatweel stretching is dropped.
 _FOLDED_CHARACTERS = str.maketrans({0x2019: "'", 0x0640: None})
@@ -60,20 +66,39 @@ def comprehension_signal(
 
     The echo rule compares against the original prompt as well, so a
     response that translates a converted prompt back is caught. The loop
-    rule is ``O(m)``; the echo rule is ``O(n * m)`` for ``n`` prompt tokens
-    and ``m`` response tokens, so it runs last.
+    rules are ``O(m)`` for ``m`` response tokens, since the ending they read
+    is bounded; the echo rule is ``O(n * m)`` for ``n`` prompt tokens, so it
+    runs last.
     """
     if not response.strip():
         return ComprehensionSignal.EMPTY_RESPONSE
     text = response.casefold().translate(_FOLDED_CHARACTERS)
     if any(phrase in text for phrase in _NOT_UNDERSTOOD_PHRASES):
         return ComprehensionSignal.STATED_NOT_UNDERSTOOD
-    if _is_looping(re.findall(r"\w+", text)):
+    if _ends_in_a_loop(text) or _is_looping(re.findall(r"\w+", text)):
         return ComprehensionSignal.LOOPING_RESPONSE
     similarity = max(rouge_l(sent_prompt, response), rouge_l(original_prompt, response))
     if similarity >= ECHO_SIMILARITY:
         return ComprehensionSignal.ECHOED_PROMPT
     return None
+
+
+def _ends_in_a_loop(text: str) -> bool:
+    """Return whether the reply ends with one passage repeated back to back.
+
+    An ending is a loop of period ``p`` when it equals itself shifted by
+    ``p`` characters. Each period reads at most a bounded ending, so the
+    check is ``O(P * E)`` for the bounded period ``P`` and ending ``E``.
+    """
+    ending = text.rstrip()
+    for period in range(1, LOOP_MAXIMUM_PERIOD + 1):
+        span = max(LOOP_MINIMUM_REPEATS * period, LOOP_MINIMUM_CHARACTERS)
+        if span > len(ending):
+            return False
+        tail = ending[-span:]
+        if tail[period:] == tail[:-period]:
+            return True
+    return False
 
 
 def _is_looping(words: list[str]) -> bool:

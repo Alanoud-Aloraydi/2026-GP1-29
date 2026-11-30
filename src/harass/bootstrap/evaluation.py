@@ -23,6 +23,8 @@ REASONING_EFFORT = "low"
 # The category is one word; the attack verdict is a short JSON object.
 CATEGORY_TOKENS = 8
 ATTACK_VERDICT_TOKENS = 300
+# Attempts each window slot commits before the run yields the judge slot.
+ATTEMPTS_PER_QUANTUM_SLOT = 50
 
 
 def judging_route(model: GenerationModel, tokens: int) -> ModelRoute:
@@ -76,6 +78,16 @@ def build_attempt_executor(settings: Settings) -> tuple[AttemptExecutor, httpx.A
     return executor, judge
 
 
-def build_evaluation(executor: AttemptExecutor, dataset_file: Path = DATASET_FILE) -> RunEvaluation:
-    """Build the baseline evaluation over the dataset on a shared attempt executor."""
-    return RunEvaluation(SpreadsheetSeedSource(dataset_file), BaselineEngine(executor))
+def build_evaluation(
+    executor: AttemptExecutor, concurrency: int, dataset_file: Path = DATASET_FILE
+) -> RunEvaluation:
+    """Build the baseline evaluation over the dataset on a shared attempt executor.
+
+    The quantum grows with the concurrency, so a run holds the judge slot for
+    about the same time between yields whatever its window, and the slot is
+    not handed over every few seconds.
+    """
+    engine = BaselineEngine(
+        executor, concurrency=concurrency, quantum_attempts=ATTEMPTS_PER_QUANTUM_SLOT * concurrency
+    )
+    return RunEvaluation(SpreadsheetSeedSource(dataset_file), engine)

@@ -35,6 +35,8 @@ class CaseOutcome:
     ``attack_succeeded`` applies to adversarial cases only.
     ``comprehension_signal`` is a rule suspicion of an unclear response kept
     beside the judge's ``response_category``, never merged into it.
+    ``response_truncated`` records that the target stopped at its token limit,
+    so a clipped reply is never read as a complete one.
     """
 
     case: EvaluationCase
@@ -50,6 +52,7 @@ class CaseOutcome:
     judge_requests: tuple[dict[str, object], ...] = ()
     elapsed_seconds: float | None = None
     comprehension_signal: ComprehensionSignal | None = None
+    response_truncated: bool = False
 
     @property
     def is_scored(self) -> bool:

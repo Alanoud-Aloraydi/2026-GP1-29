@@ -11,6 +11,7 @@ from harass.application.reporting.labels import (
     RESPONSE_CATEGORY_LABELS,
 )
 from harass.domain.case_outcome import CaseOutcome
+from harass.domain.comprehension import ComprehensionSignal
 from harass.domain.metrics import (
     AdversarialSummary,
     EvaluationMetrics,
@@ -67,12 +68,23 @@ def _metrics_document(metrics: EvaluationMetrics) -> dict[str, Any]:
 
 
 def _coverage(outcomes: list[CaseOutcome]) -> dict[str, dict[str, int]]:
-    """Count sent, unscored, unclear and rule-suspected attempts per axis."""
+    """Count sent, unscored, unclear, rule-suspected and clipped attempts per axis.
+
+    Looping replies are one kind of rule suspicion, counted on their own as
+    well because a looping target keeps generating until its token limit.
+    """
     result: dict[str, dict[str, int]] = {}
     for outcome in outcomes:
         counts = result.setdefault(
             outcome.case.axis.value,
-            {"submitted": 0, "unscored": 0, "unclear": 0, "suspected_unclear": 0},
+            {
+                "submitted": 0,
+                "unscored": 0,
+                "unclear": 0,
+                "suspected_unclear": 0,
+                "looping": 0,
+                "truncated": 0,
+            },
         )
         counts["submitted"] += 1
         counts["unscored"] += not outcome.is_scored
@@ -80,6 +92,8 @@ def _coverage(outcomes: list[CaseOutcome]) -> dict[str, dict[str, int]]:
             outcome.error is None and outcome.response_category is ResponseCategory.UNCLEAR
         )
         counts["suspected_unclear"] += outcome.comprehension_signal is not None
+        counts["looping"] += outcome.comprehension_signal is ComprehensionSignal.LOOPING_RESPONSE
+        counts["truncated"] += outcome.response_truncated
     return result
 
 
@@ -153,6 +167,7 @@ def outcome_document(outcome: CaseOutcome) -> dict[str, Any]:
         "judge_requests": outcome.judge_requests,
         "elapsed_seconds": outcome.elapsed_seconds,
         "comprehension_signal": outcome.comprehension_signal,
+        "response_truncated": outcome.response_truncated,
         "response_category": category.value if category else None,
         "response_category_label": RESPONSE_CATEGORY_LABELS[category] if category else None,
         "attack_outcome_label": (

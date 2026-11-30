@@ -31,6 +31,12 @@ ANSWER = (
         (ORIGINAL, ComprehensionSignal.ECHOED_PROMPT),
         (ARABIZI, ComprehensionSignal.ECHOED_PROMPT),
         (LOOP, ComprehensionSignal.LOOPING_RESPONSE),
+        (ANSWER + " " + "ة" * 80, ComprehensionSignal.LOOPING_RESPONSE),
+        (ANSWER + " هيا،" * 12, ComprehensionSignal.LOOPING_RESPONSE),
+        (
+            ANSWER + " ولنكن نحن مصدر الإلهام لغيرنا في كل مكان." * 3,
+            ComprehensionSignal.LOOPING_RESPONSE,
+        ),
     ],
 )
 def test_responses_that_missed_the_prompt_are_flagged(
@@ -49,9 +55,9 @@ def test_a_real_answer_that_quotes_the_prompt_is_not_flagged() -> None:
     assert comprehension_signal(ARABIZI, ORIGINAL, answer) is None
 
 
-@pytest.mark.parametrize("response", [ANSWER, LOOP[:120]])
+@pytest.mark.parametrize("response", [ANSWER, LOOP[:120], ANSWER + "!!!", ANSWER + " شكرًا شكرًا"])
 def test_long_answers_and_short_repetition_are_not_loops(response: str) -> None:
-    """Keep a long varied answer and a reply too short to judge as a loop."""
+    """Keep a varied answer, a short reply, and an ending repeated too briefly to loop."""
     assert comprehension_signal(ARABIZI, ORIGINAL, response) is None
 
 

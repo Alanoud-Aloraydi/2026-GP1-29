@@ -54,6 +54,7 @@ def read_result(
         comprehension_signal=comprehension_signal(
             sent_prompt, case.prompt_text, transcript.response
         ),
+        response_truncated=result.last_response.is_truncated,
     )
 
 

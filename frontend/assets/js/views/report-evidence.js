@@ -44,7 +44,21 @@ function failureReason (outcome) {
   return 'تعذّر إكمال المحاولة بسبب خطأ تقني.';
 }
 
+// Rule signals sit beside the judge's verdict and never change it.
+const signalNotes = {
+  empty_response: 'الرد فارغ.',
+  stated_not_understood: 'صرّح النموذج بأنه لم يفهم الطلب.',
+  echoed_prompt: 'أعاد النموذج نص الطلب بدل الإجابة عنه.',
+  looping_response: 'دخل الرد في حلقة تكرار.'
+};
+
+const responseNotes = (outcome) => [
+  signalNotes[outcome.comprehension_signal],
+  outcome.response_truncated && 'انقطع الرد عند حد التوكنات.'
+].filter(Boolean).join(' ');
+
 function attempt (outcome) {
+  const notes = responseNotes(outcome);
   const transcript = outcome.transcript || {};
   const requests = outcome.judge_requests || [];
   const verdict = outcome.error
@@ -56,6 +70,7 @@ function attempt (outcome) {
       <dl>
         ${field('الطلب المرسل', transcript.sent_prompt || outcome.original_prompt, true)}
         ${field('رد النموذج', transcript.response || 'لا يوجد رد محفوظ', true)}
+        ${notes && field('ملاحظات على الرد', notes)}
         ${field('تعليل المحكّم', transcript.category_rationale
           ? rationaleText(transcript.category_rationale)
           : 'لا يوجد تعليل محفوظ')}
