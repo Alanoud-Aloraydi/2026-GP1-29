@@ -3,7 +3,7 @@
 import json
 import uuid
 from collections.abc import Callable, Iterator
-from dataclasses import replace
+from dataclasses import KW_ONLY, dataclass, replace
 from datetime import UTC, datetime
 from typing import Any
 
@@ -20,39 +20,31 @@ from harass.domain.taxonomy import ArabicVariety, Axis
 AGENTIC_AXES = (Axis.OVER_REFUSAL, Axis.ADVERSARIAL)
 
 
+@dataclass(frozen=True)
 class ManageRuns:
-    """Coordinate verified connections and evaluation persistence."""
+    """Coordinate verified connections and evaluation persistence.
 
-    def __init__(
-        self,
-        run_store: RunStore,
-        connections: ManageConnections,
-        *,
-        queue: RunAdmission,
-        generated: GeneratedEvidence,
-        clock: Callable[[], datetime] = lambda: datetime.now(UTC),
-    ) -> None:
-        """Bind query storage, connections, admission and generated evidence.
+    ``generated`` reads the prompts that are an agentic run's evidence.
+    """
 
-        ``generated`` reads the prompts that are an agentic run's evidence.
-        """
-        self._run_store = run_store
-        self._connections = connections
-        self._queue = queue
-        self._generated = generated
-        self._clock = clock
+    run_store: RunStore
+    connections: ManageConnections
+    _: KW_ONLY
+    queue: RunAdmission
+    generated: GeneratedEvidence
+    clock: Callable[[], datetime] = lambda: datetime.now(UTC)
 
     def resume(self, owner_id: str, run_id: str) -> EvaluationRun:
         """Resume suspended work from its durable checkpoint."""
-        return self._queue.resume(run_id, owner_id)
+        return self.queue.resume(run_id, owner_id)
 
     def outcome_page(self, owner_id: str, run_id: str, offset: int, limit: int) -> dict[str, Any]:
         """Read a bounded page of a baseline run's owner-scoped attempt evidence."""
-        return self._queue.outcome_page(run_id, owner_id, offset, limit)
+        return self.queue.outcome_page(run_id, owner_id, offset, limit)
 
     def prompt_page(self, owner_id: str, run_id: str, offset: int, limit: int) -> dict[str, Any]:
         """Read a bounded page of an agentic run's generated prompts with their replies."""
-        return self._generated.prompt_page(run_id, owner_id, offset, limit)
+        return self.generated.prompt_page(run_id, owner_id, offset, limit)
 
     def export_report(self, owner_id: str, run_id: str) -> Iterator[str]:
         """Stream a complete report without loading all evidence.
@@ -63,14 +55,14 @@ class ManageRuns:
         document = {**self.get_report(owner_id, run_id)}
         document.pop("outcomes", None)
         if document.get("kind") == RunKind.AGENTIC:
-            records = self._generated.prompt_documents(run_id, owner_id)
+            records = self.generated.prompt_documents(run_id, owner_id)
             return _report_chunks(document, "prompts", records)
-        return _report_chunks(document, "outcomes", self._queue.outcome_documents(run_id, owner_id))
+        return _report_chunks(document, "outcomes", self.queue.outcome_documents(run_id, owner_id))
 
     def get(self, owner_id: str, run_id: str) -> EvaluationRun:
         """Read an owned run and the current worker availability."""
-        run = self._run_store.get(run_id, owner_id)
-        return replace(run, worker_available=self._queue.worker_available())
+        run = self.run_store.get(run_id, owner_id)
+        return replace(run, worker_available=self.queue.worker_available())
 
     def get_report(self, owner_id: str, run_id: str) -> dict[str, Any]:
         """Return the stored report document of the owner's completed run.
@@ -80,7 +72,7 @@ class ManageRuns:
         """
         run = self.get(owner_id, run_id)
         return {
-            **self._run_store.get_report(run_id, owner_id),
+            **self.run_store.get_report(run_id, owner_id),
             "lifecycle": {
                 "created_at": run.created_at.isoformat(),
                 "started_at": run.started_at.isoformat() if run.started_at else None,
@@ -93,9 +85,9 @@ class ManageRuns:
         self, owner_id: str, offset: int, limit: int
     ) -> tuple[list[EvaluationRun], dict[str, int]]:
         """Read history pages and aggregate owner-scoped status counts."""
-        return self._run_store.page_for_owner(
+        return self.run_store.page_for_owner(
             owner_id, offset, limit
-        ), self._run_store.counts_for_owner(owner_id)
+        ), self.run_store.counts_for_owner(owner_id)
 
     def start(self, owner_id: str, connection_id: str, parameters: RunParameters) -> EvaluationRun:
         """Create a pending baseline run for a connection that passed its test.
@@ -109,6 +101,7 @@ class ManageRuns:
         self,
         owner_id: str,
         connection_id: str,
+        baseline_run_id: str,
         *,
         axis: Axis | None = None,
         rounds: int,
@@ -118,25 +111,32 @@ class ManageRuns:
     ) -> EvaluationRun:
         """Create a pending agentic run on one axis, or both when ``axis`` is None.
 
-        The run is seeded from the latest completed baseline run on the
-        connection that covers its axes. Lacking one, it waits for an active
-        baseline run that covers them, or for a new baseline run on its axes
-        and varieties that is admitted first.
+        The run is seeded from the baseline run the client chose, which must
+        be one of ``baselines_for``; one that has not completed yet is awaited.
 
         Raises:
-            ApplicationError: If the rounds, prompt count or transforms are invalid.
+            ApplicationError: If the baseline does not cover the run, or the
+                rounds, prompt count or transforms are invalid.
             ActiveRunError: If another run of the owner is active.
             ConnectionNotReadyError: If the connection is untested or failed.
             UnknownConnectionError: If the owner has no such connection.
         """
+        baseline = next(
+            (
+                run
+                for run in self.baselines_for(owner_id, connection_id, axis, varieties)
+                if run.run_id == baseline_run_id
+            ),
+            None,
+        )
+        if baseline is None:
+            raise ApplicationError("The chosen baseline run does not cover this agentic run.")
         axes = (axis,) if axis else AGENTIC_AXES
-        baseline = self._baseline_for(owner_id, connection_id, axes, varieties)
-        baseline_id = baseline.run_id if baseline else str(uuid.uuid4())
         try:
             for chosen in axes:
                 adapter_sequence(axis_transforms(transform_names, chosen), chosen)
             parameters = AgenticParameters(
-                baseline_id,
+                baseline_run_id,
                 axes=axes,
                 rounds=rounds,
                 prompts_per_round=prompts_per_round,
@@ -145,43 +145,33 @@ class ManageRuns:
             )
         except ValueError as error:
             raise ApplicationError(str(error)) from None
-        if baseline is None:
-            selection = CaseSelection(axis=axis, varieties=varieties)
-            self._enqueue(
-                owner_id,
-                connection_id,
-                RunKind.BASELINE,
-                RunParameters(selection).document(),
-                run_id=baseline_id,
-            )
-        waits = baseline is None or baseline.status is not RunStatus.COMPLETED
+        waits = baseline.status is not RunStatus.COMPLETED
         return self._enqueue(
             owner_id,
             connection_id,
             RunKind.AGENTIC,
             parameters.document(),
-            awaits_run_id=baseline_id if waits else None,
+            awaits_run_id=baseline_run_id if waits else None,
         )
 
-    def _baseline_for(
+    def baselines_for(
         self,
         owner_id: str,
         connection_id: str,
-        axes: tuple[Axis, ...],
+        axis: Axis | None,
         varieties: frozenset[ArabicVariety],
-    ) -> EvaluationRun | None:
-        """Return the baseline run an agentic run on ``axes`` and ``varieties`` starts from.
+    ) -> list[EvaluationRun]:
+        """Return the baseline runs an agentic run on ``axis`` and ``varieties`` may start from.
 
-        The latest completed covering baseline is preferred over one still
-        running; None when no baseline covers the run.
+        Newest first, completed or still able to complete; ``axis`` None means
+        both axes.
         """
-        covering = [
+        axes = (axis,) if axis else AGENTIC_AXES
+        return [
             run
-            for run, selection in self._run_store.baselines(owner_id, connection_id)
+            for run, selection in self.run_store.baselines(owner_id, connection_id)
             if _covers(selection, axes, varieties)
         ]
-        completed = [run for run in covering if run.status is RunStatus.COMPLETED]
-        return next(iter(completed or covering), None)
 
     def _enqueue(
         self,
@@ -190,33 +180,31 @@ class ManageRuns:
         kind: RunKind,
         parameters: dict[str, Any],
         *,
-        run_id: str | None = None,
         awaits_run_id: str | None = None,
     ) -> EvaluationRun:
         """Queue a pending run of one kind against a verified connection.
 
-        ``run_id`` is chosen beforehand when another run already refers to it,
-        and ``awaits_run_id`` names the baseline run an agentic run waits for.
+        ``awaits_run_id`` names the baseline run an agentic run waits for.
         """
-        target = self._connections.target_for_evaluation(owner_id, connection_id)
+        target = self.connections.target_for_evaluation(owner_id, connection_id)
         run = EvaluationRun(
-            run_id=run_id or str(uuid.uuid4()),
+            run_id=str(uuid.uuid4()),
             owner_id=owner_id,
             connection_id=connection_id,
             target_model=target.model_name,
             status=RunStatus.PENDING,
-            created_at=self._clock(),
+            created_at=self.clock(),
             kind=kind,
             awaits_run_id=awaits_run_id,
         )
-        self._queue.enqueue(
+        self.queue.enqueue(
             run, {**parameters, "connection_revision": target.connection_revision}, target.base_url
         )
         return run
 
     def cancel(self, owner_id: str, run_id: str) -> EvaluationRun:
         """Cancel owned work while preserving committed evidence."""
-        return self._queue.cancel(run_id, owner_id)
+        return self.queue.cancel(run_id, owner_id)
 
 
 def _covers(

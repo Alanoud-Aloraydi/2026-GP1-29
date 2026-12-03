@@ -1,8 +1,9 @@
-"""Tests for the administrator access command."""
+"""Tests for the administrator command-line tools."""
 
 import io
 from collections.abc import Callable
 from dataclasses import replace
+from pathlib import Path
 from typing import cast
 from unittest.mock import Mock
 
@@ -10,8 +11,9 @@ import pytest
 
 from harass.application.accounts.administrators import ManageAdministrators
 from harass.application.accounts.errors import UnknownAccountError
+from harass.application.errors import InvalidBenchmarkReportError
 from harass.domain.authentication import User, UserRole
-from harass.interfaces.cli.administrator_command import run_administrator_command
+from harass.interfaces.cli.commands import run_administrator_command, run_report_command
 
 USER = User("id-1", "Member", "member@example.test", "hash")
 
@@ -110,3 +112,43 @@ def test_reset_password_stops_when_the_two_entries_differ() -> None:
     assert status == 1
     assert "Passwords differ" in output.getvalue()
     assert not cast(Mock, administrators).reset_password.called
+
+
+def test_publishing_prints_every_stored_identifier() -> None:
+    """A file with several reports prints one identifier per stored report."""
+    seen: list[Path] = []
+
+    def publish(path: Path) -> list[str]:
+        """Record the request and pretend two reports were stored."""
+        seen.append(path)
+        return ["first-id", "second-id"]
+
+    output = io.StringIO()
+
+    status = run_report_command(["publish", "reports.json"], publish, output)
+
+    assert status == 0
+    assert seen == [Path("reports.json")]
+    assert "first-id" in output.getvalue()
+    assert "second-id" in output.getvalue()
+
+
+def test_an_invalid_report_fails_with_a_message() -> None:
+    """A malformed report exits with an error instead of a traceback."""
+
+    def publish(path: Path) -> list[str]:
+        """Reject the report the way the service does."""
+        raise InvalidBenchmarkReportError("The report has no judge section.")
+
+    output = io.StringIO()
+
+    status = run_report_command(["publish", "report.json"], publish, output)
+
+    assert status == 1
+    assert "no judge section" in output.getvalue()
+
+
+def test_a_missing_file_argument_is_refused() -> None:
+    """The command needs the report file to publish."""
+    with pytest.raises(SystemExit):
+        run_report_command(["publish"], lambda path: [], io.StringIO())

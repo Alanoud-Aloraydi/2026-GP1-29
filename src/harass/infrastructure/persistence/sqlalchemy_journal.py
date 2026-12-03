@@ -13,10 +13,13 @@ from harass.application.ports.evaluation import EvaluationJournal
 from harass.application.ports.runs import LeaseLostError, RunJob
 from harass.application.reporting.document import outcome_document
 from harass.domain.case_outcome import CaseOutcome
-from harass.infrastructure.persistence.job_sessions import job_session, owned_job
-from harass.infrastructure.persistence.session_factory import SessionFactory
+from harass.infrastructure.persistence.sessions import (
+    SessionFactory,
+    insert_for,
+    job_session,
+    owned_job,
+)
 from harass.infrastructure.persistence.tables import RunJobRow, RunOutcomeRow, RunRow
-from harass.infrastructure.persistence.upsert import insert_for
 
 # Metric reads never need request or response text, so it stays out of them.
 TEXT_FREE_FIELDS = {

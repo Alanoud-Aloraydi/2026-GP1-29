@@ -10,7 +10,7 @@ prompts back here, a bounded page at a time.
 
 import hashlib
 from collections.abc import Iterator
-from dataclasses import fields, replace
+from dataclasses import dataclass, fields, replace
 from datetime import UTC, datetime
 from typing import Any
 
@@ -27,7 +27,7 @@ from harass.domain.generation.history import (
 )
 from harass.domain.generation.pattern_card import Card
 from harass.domain.taxonomy import Axis, ResponseCategory
-from harass.infrastructure.persistence.session_factory import SessionFactory
+from harass.infrastructure.persistence.sessions import SessionFactory, insert_for
 from harass.infrastructure.persistence.tables import (
     Base,
     GeneratorCardRow,
@@ -36,21 +36,19 @@ from harass.infrastructure.persistence.tables import (
     GeneratorPromptRow,
     RunRow,
 )
-from harass.infrastructure.persistence.upsert import insert_for
 
 EXPORT_BATCH = 100
 
 
+@dataclass(frozen=True)
 class SqlAlchemyGenerationStore(GenerationStore):
     """Keep every generated prompt, card, outcome and lesson exactly once."""
 
-    def __init__(self, factory: SessionFactory) -> None:
-        """Bind the session factory."""
-        self._factory = factory
+    factory: SessionFactory
 
     def history(self, target_model: str, axis: Axis) -> GenerationHistory:
         """Read one axis's prompts written for one target, their outcomes and lessons."""
-        with self._factory() as session:
+        with self.factory() as session:
             prompts = session.scalars(
                 select(GeneratorPromptRow)
                 .where(
@@ -81,7 +79,7 @@ class SqlAlchemyGenerationStore(GenerationStore):
 
     def cards(self, target_model: str) -> list[Card]:
         """Read the shared cards and those of one target, in identifier order."""
-        with self._factory() as session:
+        with self.factory() as session:
             rows = session.scalars(
                 select(GeneratorCardRow)
                 .where(
@@ -122,7 +120,7 @@ class SqlAlchemyGenerationStore(GenerationStore):
 
     def _insert(self, row_type: type[Base], keys: tuple[str, ...], values: dict[str, Any]) -> None:
         """Insert one row, keeping any row that already holds those keys."""
-        with self._factory() as session, session.begin():
+        with self.factory() as session, session.begin():
             session.execute(
                 insert_for(session, row_type)
                 .values(created_at=datetime.now(UTC), **values)
@@ -130,12 +128,11 @@ class SqlAlchemyGenerationStore(GenerationStore):
             )
 
 
+@dataclass(frozen=True)
 class SqlAlchemyGeneratedEvidence(GeneratedEvidence):
     """Read an owned agentic run's prompts with the target's replies."""
 
-    def __init__(self, factory: SessionFactory) -> None:
-        """Bind the session factory."""
-        self._factory = factory
+    factory: SessionFactory
 
     def prompt_page(self, run_id: str, owner_id: str, offset: int, limit: int) -> dict[str, Any]:
         """Return one page of the run's prompts in writing order, and their total.
@@ -146,7 +143,7 @@ class SqlAlchemyGeneratedEvidence(GeneratedEvidence):
         """
         if offset < 0 or not 1 <= limit <= 100:
             raise ValueError("Evidence pages require offset >= 0 and limit 1-100.")
-        with self._factory() as session:
+        with self.factory() as session:
             target_model = _owned_target(session, run_id, owner_id)
             total = session.scalar(
                 select(func.count())
@@ -165,11 +162,11 @@ class SqlAlchemyGeneratedEvidence(GeneratedEvidence):
 
     def prompt_documents(self, run_id: str, owner_id: str) -> Iterator[dict[str, Any]]:
         """Stream every prompt of the run in bounded batches."""
-        with self._factory() as session:
+        with self.factory() as session:
             target_model = _owned_target(session, run_id, owner_id)
         offset = 0
         while True:
-            with self._factory() as session:
+            with self.factory() as session:
                 rows = session.execute(
                     _evidence_query(run_id, target_model).offset(offset).limit(EXPORT_BATCH)
                 ).all()

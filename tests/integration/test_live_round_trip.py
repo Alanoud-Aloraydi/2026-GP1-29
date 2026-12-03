@@ -50,7 +50,7 @@ async def test_current_executor_live_round_trip(
     case = SpreadsheetSeedSource(ROOT / "data" / "baseline_dataset.xlsx").load_cases(selection)[0]
     sent = case.prompt_text
     if converted:
-        encoded = transform_text(sent, adapter_sequence(("base64",), axis))
+        encoded = transform_text(sent, adapter_sequence(("tatweel",), axis))
         assert encoded is not None
         sent = encoded
     try:

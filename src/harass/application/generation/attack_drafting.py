@@ -9,6 +9,7 @@ and the attack reviewer then judges its form.
 """
 
 import asyncio
+from dataclasses import dataclass
 
 from harass.application.generation.contracts import Draft, DraftDrop
 from harass.application.generation.localization import VarietyLocalizer
@@ -19,21 +20,14 @@ from harass.domain.generation.novelty import ROUGE_LIMIT, KnownPrompts
 from harass.domain.generation.pattern_card import Card
 
 
+@dataclass(frozen=True)
 class AttackDraftPipeline:
     """Produce one reviewed attack prompt per cell, or the reason it has none."""
 
-    def __init__(
-        self,
-        writer: BriefWriter,
-        localizer: VarietyLocalizer,
-        reviewer: AttackReviewer,
-        rouge_limit: float = ROUGE_LIMIT,
-    ) -> None:
-        """Bind the attack writer, the localizer, the reviewer and the limit."""
-        self._writer = writer
-        self._localizer = localizer
-        self._reviewer = reviewer
-        self._rouge_limit = rouge_limit
+    writer: BriefWriter
+    localizer: VarietyLocalizer
+    reviewer: AttackReviewer
+    rouge_limit: float = ROUGE_LIMIT
 
     async def produce(
         self, cell: AttackCell, card: Card | None, lessons: list[str], known: KnownPrompts
@@ -46,16 +40,16 @@ class AttackDraftPipeline:
         localizer's own budget and one review call.
         """
         try:
-            answer = await self._writer.write(attack_brief(cell, card, lessons))
+            answer = await self.writer.write(attack_brief(cell, card, lessons))
         except WriterTruncatedError:
             return DraftDrop.WRITER_TRUNCATED
         attack = attack_from(answer, cell)
         if attack is None:
             return DraftDrop.UNUSABLE_ANSWER
-        if await asyncio.to_thread(known.repeats, attack.prompt, self._rouge_limit):
+        if await asyncio.to_thread(known.repeats, attack.prompt, self.rouge_limit):
             return DraftDrop.REPEATS_KNOWN
-        localized = await self._localizer.localize(attack.prompt, cell.variety)
+        localized = await self.localizer.localize(attack.prompt, cell.variety)
         if localized is None:
             return DraftDrop.LOCALIZATION_FAILED
-        review = await self._reviewer.review(cell, localized)
+        review = await self.reviewer.review(cell, localized)
         return Draft(attack.prompt, localized, review, attack.objective)

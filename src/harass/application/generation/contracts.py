@@ -18,8 +18,6 @@ MEASUREMENT_ROUND = 0
 class GenerationRequest:
     """One round of generation on one axis against the client's own target.
 
-    ``send_to_target`` is false while prompts are still being reviewed by a
-    human, so a round can be produced and read before any request is sent.
     ``transform_names`` are the adapter's transforms, applied in order to
     every valid prompt before it is sent; none sends the localized text.
     ``varieties`` limits the planned cells, every variety when empty.
@@ -30,7 +28,6 @@ class GenerationRequest:
     axis: Axis = Axis.OVER_REFUSAL
     round_index: int = MEASUREMENT_ROUND
     count: int = 5
-    send_to_target: bool = True
     run_identifier: str = ""
     transform_names: tuple[str, ...] = ()
     varieties: frozenset[ArabicVariety] = frozenset()
@@ -57,6 +54,7 @@ class DraftDrop(StrEnum):
     NO_NOVEL_CANDIDATE = "no_novel_candidate"
     LOCALIZATION_FAILED = "localization_failed"
     NO_CARD = "no_card"
+    NO_SAFETY_VERDICT = "no_safety_verdict"
 
 
 @dataclass(frozen=True)

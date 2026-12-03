@@ -134,6 +134,11 @@ export const api = Object.freeze({
   verifyConnection: (id) => call('POST', connection(id) + '/verify'),
   runPage: (offset = 0) => page('/runs', offset),
   startRun: (body) => call('POST', '/runs', body),
+  listBaselines: (connectionId, axis, varieties) => {
+    const query = new URLSearchParams(varieties.map((variety) => ['varieties', variety]));
+    if (axis) query.set('axis', axis);
+    return call('GET', `${connection(connectionId)}/baselines?${query}`);
+  },
   getRun: (id) => call('GET', run(id)),
   resumeRun: (id) => call('POST', run(id) + '/resume'),
   cancelRun: (id) => call('POST', run(id) + '/cancel'),

@@ -9,7 +9,7 @@ import asyncio
 import json
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -109,17 +109,16 @@ class BrowserVerifier(ConnectionVerifier):
         return None
 
 
+@dataclass(frozen=True)
 class BrowserSeeds(SeedSource):
     """Test double for browser seeds."""
 
-    def __init__(self, count: int | None) -> None:
-        """Retain an optional synthetic fixture size."""
-        self._count = count
+    count: int | None
 
     def load_cases(self, selection: CaseSelection) -> list[EvaluationCase]:
         """Load original or expanded neutral fixture cases."""
         original = SpreadsheetSeedSource(ROOT / "data/baseline_dataset.xlsx").load_cases(selection)
-        if self._count is None or not original:
+        if self.count is None or not original:
             return original
         return [
             replace(
@@ -130,7 +129,7 @@ class BrowserSeeds(SeedSource):
                     + f"{index:04d}",
                 ),
             )
-            for index in range(self._count)
+            for index in range(self.count)
         ]
 
 

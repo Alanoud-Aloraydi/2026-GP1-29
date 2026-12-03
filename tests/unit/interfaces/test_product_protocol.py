@@ -10,7 +10,6 @@ from pydantic import ValidationError
 
 from harass.domain.taxonomy import ArabicVariety, Axis
 from harass.interfaces.api.connections.schemas import ConnectionRequest
-from harass.interfaces.api.evaluations.mapping import run_parameters
 from harass.interfaces.api.evaluations.schemas import RunRequest
 
 
@@ -20,7 +19,7 @@ def test_a_run_request_keeps_the_selected_axis_and_varieties() -> None:
         connection_id="connection",
         selection={"axis": "OR", "varieties": ["NAJ"]},  # type: ignore[arg-type]
     )
-    parameters = run_parameters(body)
+    parameters = body.run_parameters()
     assert parameters.selection.axis is Axis.OVER_REFUSAL
     assert parameters.selection.varieties == {ArabicVariety.NAJDI}
 

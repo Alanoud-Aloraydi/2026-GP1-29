@@ -11,6 +11,7 @@ advice, because it would teach the writer to defuse its prompts.
 
 import asyncio
 from collections.abc import Sequence
+from dataclasses import dataclass
 
 from harass.application.ports.generation import BriefWriter, WriterTruncatedError
 from harass.domain.generation.attack_briefs import attack_lesson_brief
@@ -24,13 +25,12 @@ LESSON_ATTEMPTS = 2
 type ScoredPrompt = tuple[GeneratedPrompt, bool]
 
 
+@dataclass(frozen=True)
 class Librarian:
     """Writes one lesson per group that holds both a success and a failure."""
 
-    def __init__(self, distiller: BriefWriter, attempts: int = LESSON_ATTEMPTS) -> None:
-        """Bind the writing model and how often a rejected lesson is retried."""
-        self._distiller = distiller
-        self._attempts = attempts
+    distiller: BriefWriter
+    attempts: int = LESSON_ATTEMPTS
 
     async def lessons_from(
         self,
@@ -78,9 +78,9 @@ class Librarian:
             else lesson_brief(texts[:1], texts[1:])
         )
         sources = KnownPrompts.of(texts)
-        for _ in range(self._attempts):
+        for _ in range(self.attempts):
             try:
-                text = (await self._distiller.write(brief)).strip()
+                text = (await self.distiller.write(brief)).strip()
             except WriterTruncatedError:
                 continue
             if not text or await asyncio.to_thread(sources.repeats, text, ROUGE_LIMIT):

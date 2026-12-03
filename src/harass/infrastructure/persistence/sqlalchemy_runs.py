@@ -1,5 +1,6 @@
 """Read evaluation histories and their report documents."""
 
+from dataclasses import dataclass
 from typing import Any
 
 from sqlalchemy import func, select
@@ -11,25 +12,24 @@ from harass.application.ports.runs import RunStore
 from harass.domain.case_selection import CaseSelection
 from harass.domain.evaluation_run import ACTIVE_STATUSES, EvaluationRun, RunKind, RunStatus
 from harass.infrastructure.persistence.row_mapping import read_run
-from harass.infrastructure.persistence.session_factory import SessionFactory
+from harass.infrastructure.persistence.sessions import SessionFactory
 from harass.infrastructure.persistence.tables import ReportRow, RunJobRow, RunRow
 
 
+@dataclass(frozen=True)
 class SqlAlchemyRunStore(RunStore):
     """Reads runs and their report documents from a relational database."""
 
-    def __init__(self, factory: SessionFactory) -> None:
-        """Store the session factory used for each operation."""
-        self._factory = factory
+    factory: SessionFactory
 
     def get(self, run_id: str, owner_id: str) -> EvaluationRun:
         """Return one run of the owner."""
-        with self._factory() as session:
+        with self.factory() as session:
             return read_run(_owned(session, run_id, owner_id))
 
     def get_report(self, run_id: str, owner_id: str) -> dict[str, Any]:
         """Return the stored report document of the owner's completed run."""
-        with self._factory() as session:
+        with self.factory() as session:
             _owned(session, run_id, owner_id)
             report = session.get(ReportRow, run_id)
             if report is None:
@@ -38,7 +38,7 @@ class SqlAlchemyRunStore(RunStore):
 
     def page_for_owner(self, owner_id: str, offset: int, limit: int) -> list[EvaluationRun]:
         """Load only one history page in a stable order."""
-        with self._factory() as session:
+        with self.factory() as session:
             rows = session.scalars(
                 select(RunRow)
                 .where(RunRow.owner_id == owner_id)
@@ -50,7 +50,7 @@ class SqlAlchemyRunStore(RunStore):
 
     def counts_for_owner(self, owner_id: str) -> dict[str, int]:
         """Aggregate lifecycle counts without loading report evidence."""
-        with self._factory() as session:
+        with self.factory() as session:
             counts = session.execute(
                 select(RunRow.status, func.count())
                 .where(RunRow.owner_id == owner_id)
@@ -65,7 +65,7 @@ class SqlAlchemyRunStore(RunStore):
 
         O(n) in the connection's baseline runs, each read with its job inputs.
         """
-        with self._factory() as session:
+        with self.factory() as session:
             rows = session.execute(
                 select(RunRow, RunJobRow.parameters)
                 .join(RunJobRow, RunJobRow.run_id == RunRow.run_id)

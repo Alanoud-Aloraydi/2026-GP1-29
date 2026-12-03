@@ -1,5 +1,6 @@
 """Persist owned model connections and encrypted credentials."""
 
+from dataclasses import dataclass
 from datetime import UTC, datetime
 
 from sqlalchemy import func, select
@@ -10,20 +11,19 @@ from harass.application.ports.connections import ConnectionStore
 from harass.domain.evaluation_run import ACTIVE_STATUSES
 from harass.domain.model_connection import ConnectionStatus, ModelConnection
 from harass.infrastructure.persistence.row_mapping import utc_timestamp
-from harass.infrastructure.persistence.session_factory import SessionFactory
+from harass.infrastructure.persistence.sessions import SessionFactory
 from harass.infrastructure.persistence.tables import ConnectionRow, RunRow
 
 
+@dataclass(frozen=True)
 class SqlAlchemyConnectionStore(ConnectionStore):
     """Stores connections and their encrypted keys in a relational session."""
 
-    def __init__(self, factory: SessionFactory) -> None:
-        """Store the session factory used for each operation."""
-        self._factory = factory
+    factory: SessionFactory
 
     def save(self, connection: ModelConnection, encrypted_api_key: str | None) -> None:
         """Save a connection while retaining an omitted API key."""
-        with self._factory() as session, session.begin():
+        with self.factory() as session, session.begin():
             row = session.get(ConnectionRow, connection.connection_id, with_for_update=True)
             if row is None:
                 if encrypted_api_key is None:
@@ -50,18 +50,18 @@ class SqlAlchemyConnectionStore(ConnectionStore):
 
     def get(self, connection_id: str, owner_id: str) -> ModelConnection:
         """Return the owner's connection or raise."""
-        with self._factory() as session:
+        with self.factory() as session:
             return _connection(self._row(session, connection_id, owner_id))
 
     def snapshot(self, connection_id: str, owner_id: str) -> tuple[ModelConnection, str]:
         """Read metadata and encrypted credentials from one row version."""
-        with self._factory() as session:
+        with self.factory() as session:
             row = self._row(session, connection_id, owner_id)
             return _connection(row), row.encrypted_api_key
 
     def page_for_owner(self, owner_id: str, offset: int, limit: int) -> list[ModelConnection]:
         """Load only one connection page."""
-        with self._factory() as session:
+        with self.factory() as session:
             return [
                 _connection(row)
                 for row in session.scalars(
@@ -75,7 +75,7 @@ class SqlAlchemyConnectionStore(ConnectionStore):
 
     def counts_for_owner(self, owner_id: str) -> dict[str, int]:
         """Aggregate connection status counts within this account."""
-        with self._factory() as session:
+        with self.factory() as session:
             return dict(
                 session.execute(
                     select(ConnectionRow.status, func.count())

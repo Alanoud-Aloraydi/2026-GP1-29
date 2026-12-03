@@ -3,6 +3,7 @@
 import hashlib
 import json
 from collections.abc import Callable, Mapping
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
 from uuid import uuid4
@@ -17,28 +18,25 @@ SPLITS = frozenset({"dev", "test", "all"})
 type Document = Mapping[str, Any]
 
 
+@dataclass(frozen=True)
 class JudgeReports:
     """Validate, store and summarize judge benchmark reports."""
 
-    def __init__(
-        self, store: JudgeReportStore, clock: Callable[[], datetime] = lambda: datetime.now(UTC)
-    ) -> None:
-        """Bind the store and the clock that stamps new reports."""
-        self._store = store
-        self._clock = clock
+    store: JudgeReportStore
+    clock: Callable[[], datetime] = lambda: datetime.now(UTC)
 
     def publish(self, document: Document) -> str:
         """Store a report once; publishing the same content returns its id."""
-        record = _record(str(uuid4()), self._clock(), document)
-        return self._store.add(record, _content_hash(document))
+        record = _record(str(uuid4()), self.clock(), document)
+        return self.store.add(record, _content_hash(document))
 
     def summaries(self) -> list[dict[str, Any]]:
         """Return the newest reports with their headline figures."""
-        return [_summary(record) for record in self._store.newest(LIST_LIMIT)]
+        return [_summary(record) for record in self.store.newest(LIST_LIMIT)]
 
     def get(self, report_id: str) -> dict[str, Any]:
         """Return one report with its full document."""
-        record = self._store.get(report_id)
+        record = self.store.get(report_id)
         if record is None:
             raise UnknownBenchmarkReportError("Record not found.")
         return {**_summary(record), "report": record.document}

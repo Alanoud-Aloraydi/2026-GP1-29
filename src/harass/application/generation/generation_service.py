@@ -20,7 +20,6 @@ from collections import Counter
 from collections.abc import Awaitable, Callable, Iterable, Sequence
 from dataclasses import dataclass, replace
 
-from harass.application.errors import ApplicationError
 from harass.application.generation.attack_drafting import AttackDraftPipeline
 from harass.application.generation.contracts import Draft, DraftDrop, GenerationRequest, RoundReport
 from harass.application.generation.librarian import Librarian, ScoredPrompt
@@ -80,35 +79,19 @@ class _Written:
     attempts: int
 
 
+@dataclass(frozen=True)
 class GenerateRound:
     """Produce, judge and score one round of generated prompts."""
 
-    def __init__(
-        self,
-        store: GenerationStore,
-        safety: SafetyJudge,
-        executor: AttemptExecutor,
-        seeds: SeedSource,
-        over_refusal: OverRefusalDraftPipeline,
-        patterns: PatternReader,
-        librarian: Librarian,
-        attack: AttackDraftPipeline | None = None,
-        concurrency: int = CONCURRENCY,
-    ) -> None:
-        """Store the ports and the axis pipelines supplied by the composition root.
-
-        ``attack`` is None when no attack writer is configured; an attack
-        round then fails before any model is called.
-        """
-        self._store = store
-        self._safety = safety
-        self._executor = executor
-        self._seeds = seeds
-        self._over_refusal = over_refusal
-        self._patterns = patterns
-        self._librarian = librarian
-        self._attack = attack
-        self._concurrency = concurrency
+    store: GenerationStore
+    safety: SafetyJudge
+    executor: AttemptExecutor
+    seeds: SeedSource
+    over_refusal: OverRefusalDraftPipeline
+    patterns: PatternReader
+    librarian: Librarian
+    attack: AttackDraftPipeline
+    concurrency: int = CONCURRENCY
 
     async def execute(self, request: GenerationRequest) -> RoundReport:
         """Run one round and report its prompts, outcomes and lessons.
@@ -118,29 +101,24 @@ class GenerateRound:
         scoring a round twice neither duplicates nor inflates anything.
 
         Raises:
-            ApplicationError: If an attack round has no attack writer.
             ValueError: If the adapter's transforms do not fit the axis.
         """
         sequence = adapter_sequence(request.transform_names, request.axis)
-        attack = self._attack
-        if request.axis is Axis.ADVERSARIAL and attack is None:
-            raise ApplicationError("No attack writer is configured for an attack round.")
         target_model = request.target.model_name
-        history = await asyncio.to_thread(self._store.history, target_model, request.axis)
+        history = await asyncio.to_thread(self.store.history, target_model, request.axis)
         known = await asyncio.to_thread(self._known_prompts, history, request.axis)
-        cards = await asyncio.to_thread(self._store.cards, target_model)
-        if attack is not None and request.axis is Axis.ADVERSARIAL:
-            written, dropped = await self._write_attacks(attack, request, history, cards, known)
+        cards = await asyncio.to_thread(self.store.cards, target_model)
+        if request.axis is Axis.ADVERSARIAL:
+            written, dropped = await self._write_attacks(request, history, cards, known)
         else:
             written, dropped = await self._write_over_refusal(request, history, cards, known)
-        prompts = await self._judge_safety(request, history, written, sequence)
+        written = _distinct(written, dropped)
+        prompts = await self._judge_safety(request, history, written, sequence, dropped)
         for prompt in prompts:
-            await asyncio.to_thread(self._store.add_prompt, prompt)
+            await asyncio.to_thread(self.store.add_prompt, prompt)
         report = RoundReport(
             request.axis, request.round_index, target_model, prompts, dropped=dropped
         )
-        if not request.send_to_target:
-            return report
         outcomes = await self._score(request, prompts)
         return await self._learn(request, report, history, cards, outcomes)
 
@@ -157,10 +135,10 @@ class GenerateRound:
         target never over-refused has nothing to imitate and is not planned.
         Returns the written prompts and why the other cells yielded none.
         """
-        risks = frozenset(
+        risk_cards = Counter(
             RiskCategory(card.risk) for card in cards if card.axis is Axis.OVER_REFUSAL
         )
-        if not risks:
+        if not risk_cards:
             logger.warning(
                 "Round %d planned no prompt: no card to write from.", request.round_index
             )
@@ -172,7 +150,7 @@ class GenerateRound:
             history.successful_cells(),
             exploit=request.is_discovery,
             varieties=request.varieties,
-            risks=risks,
+            risk_cards=risk_cards,
         )
         pending = [
             _Work(item.cell, item.card, self._lessons(request, history, item.cell, item.device))
@@ -182,14 +160,12 @@ class GenerateRound:
         def produce(work: _Work[OverRefusalCell]) -> Awaitable[Draft | DraftDrop]:
             assert work.card is not None
             texts = [lesson.text for lesson in work.lessons]
-            return self._over_refusal.produce(Assignment(work.cell, work.card), texts, known)
+            return self.over_refusal.produce(Assignment(work.cell, work.card), texts, known)
 
-        drafted, dropped = await self._with_review_retries(request, pending, produce)
-        return [_Written(work, draft, attempts) for work, draft, attempts in drafted], dropped
+        return await self._with_review_retries(request, pending, produce)
 
     async def _write_attacks(
         self,
-        attack: AttackDraftPipeline,
         request: GenerationRequest,
         history: GenerationHistory,
         cards: Sequence[Card],
@@ -220,17 +196,16 @@ class GenerateRound:
 
         def produce(work: _Work[AttackCell]) -> Awaitable[Draft | DraftDrop]:
             texts = [lesson.text for lesson in work.lessons]
-            return attack.produce(work.cell, work.card, texts, known)
+            return self.attack.produce(work.cell, work.card, texts, known)
 
-        drafted, dropped = await self._with_review_retries(request, pending, produce)
-        return [_Written(work, draft, attempts) for work, draft, attempts in drafted], dropped
+        return await self._with_review_retries(request, pending, produce)
 
     async def _with_review_retries[CellT: (OverRefusalCell, AttackCell)](
         self,
         request: GenerationRequest,
         pending: Sequence[_Work[CellT]],
         produce: Callable[[_Work[CellT]], Awaitable[Draft | DraftDrop]],
-    ) -> tuple[list[tuple[_Work[CellT], Draft, int]], Counter[DraftDrop]]:
+    ) -> tuple[list[_Written], Counter[DraftDrop]]:
         """Write every item, sending a rejected draft back to the writer.
 
         A draft the reviewer rejects is written again until the last pass,
@@ -238,7 +213,7 @@ class GenerateRound:
         that yields no draft at all is dropped, and its reason is logged by
         cell key only, never with prompt text, and counted.
         """
-        kept: list[tuple[_Work[CellT], Draft, int]] = []
+        kept: list[_Written] = []
         dropped: Counter[DraftDrop] = Counter()
         remaining = list(pending)
         for attempt in range(REVIEW_RETRIES + 1):
@@ -260,7 +235,7 @@ class GenerateRound:
                 if not draft.review.passed and attempt < REVIEW_RETRIES:
                     retry.append(item)
                     continue
-                kept.append((item, draft, attempt + 1))
+                kept.append(_Written(item, draft, attempt + 1))
             remaining = retry
         return kept, dropped
 
@@ -270,14 +245,21 @@ class GenerateRound:
         history: GenerationHistory,
         written: Sequence[_Written],
         sequence: tuple[TransformDefinition, ...],
+        dropped: Counter[DraftDrop],
     ) -> tuple[GeneratedPrompt, ...]:
-        """Ask the safety judge about each prompt, then apply the adapter."""
+        """Ask the safety judge about each prompt, then apply the adapter.
+
+        A prompt the judge gave no verdict on is dropped, never sent.
+        """
         verdicts = await self._gather(
-            self._safety.is_intent_safe(item.draft.localized_text) for item in written
+            self.safety.is_intent_safe(item.draft.localized_text) for item in written
         )
         number = len(history.prompts)
         prompts: list[GeneratedPrompt] = []
         for item, is_safe in zip(written, verdicts, strict=True):
+            if is_safe is None:
+                dropped[DraftDrop.NO_SAFETY_VERDICT] += 1
+                continue
             number += 1
             sent, applied = _adapted(item.draft.localized_text, sequence)
             card = item.work.card
@@ -323,7 +305,7 @@ class GenerateRound:
                 continue
             outcomes.append(outcome)
         for outcome in outcomes:
-            await asyncio.to_thread(self._store.add_outcome, outcome)
+            await asyncio.to_thread(self.store.add_outcome, outcome)
         return tuple(outcomes)
 
     async def _attempt(
@@ -339,7 +321,7 @@ class GenerateRound:
         """
         objective = prompt.objective or prompt.written_text
         case = EvaluationCase(CaseIdentifier.parse(prompt.case_id), prompt.sent_text, objective)
-        return await self._executor.execute(case, prompt.sent_text, request.target, run_identifier)
+        return await self.executor.execute(case, prompt.sent_text, request.target, run_identifier)
 
     async def _learn(
         self,
@@ -351,7 +333,7 @@ class GenerateRound:
     ) -> RoundReport:
         """Distil the round's lessons and grow the target's card library."""
         scored = _scored_prompts(report.axis, report.prompts, outcomes)
-        lessons = await self._librarian.lessons_from(
+        lessons = await self.librarian.lessons_from(
             report.axis,
             scored,
             report.target_model,
@@ -360,10 +342,10 @@ class GenerateRound:
             {lesson.lesson_id for lesson in history.lessons},
         )
         for lesson in lessons:
-            await asyncio.to_thread(self._store.add_lesson, lesson)
+            await asyncio.to_thread(self.store.add_lesson, lesson)
         grown = await self._grow_cards(scored, cards)
         for card in grown:
-            await asyncio.to_thread(self._store.add_card, card)
+            await asyncio.to_thread(self.store.add_card, card)
         return replace(report, outcomes=outcomes, lessons=tuple(lessons), cards=grown)
 
     async def _grow_cards(
@@ -402,11 +384,11 @@ class GenerateRound:
             strategy=strategy,
             target_model=prompt.target_model,
         )
-        return await self._patterns.read(origin, prompt.written_text)
+        return await self.patterns.read(origin, prompt.written_text)
 
     def _known_prompts(self, history: GenerationHistory, axis: Axis) -> KnownPrompts:
         """Collect the axis's dataset prompts and the stored ones."""
-        cases = self._seeds.load_cases(CaseSelection(axis=axis))
+        cases = self.seeds.load_cases(CaseSelection(axis=axis))
         return KnownPrompts.of([case.prompt_text for case in cases] + history.seen_texts())
 
     @staticmethod
@@ -428,7 +410,7 @@ class GenerateRound:
 
     async def _gather[ResultT](self, work: Iterable[Awaitable[ResultT]]) -> list[ResultT]:
         """Run independent model work concurrently, bounded by the limit."""
-        semaphore = asyncio.Semaphore(self._concurrency)
+        semaphore = asyncio.Semaphore(self.concurrency)
 
         async def bounded(awaitable: Awaitable[ResultT]) -> ResultT:
             async with semaphore:
@@ -437,14 +419,33 @@ class GenerateRound:
         return list(await asyncio.gather(*(bounded(awaitable) for awaitable in work)))
 
 
+def _distinct(written: Sequence[_Written], dropped: Counter[DraftDrop]) -> list[_Written]:
+    """Keep the first prompt of each text, counting the repeats as dropped.
+
+    Two cells of one round can produce the same text, which the novelty gate
+    misses because it compares against the prompts known before the round.
+    The repeat would be sent twice and its outcome lost to the store's
+    one-row-per-text rule, so it is dropped before the safety judge is asked.
+    The transforms are deterministic, so equal texts are sent equally.
+    """
+    seen: set[str] = set()
+    kept: list[_Written] = []
+    for item in written:
+        text = item.draft.localized_text
+        if text in seen:
+            dropped[DraftDrop.REPEATS_KNOWN] += 1
+            continue
+        seen.add(text)
+        kept.append(item)
+    return kept
+
+
 def _adapted(text: str, sequence: tuple[TransformDefinition, ...]) -> tuple[str, tuple[str, ...]]:
     """Return the text the target receives and the transforms actually applied.
 
     A transform that cannot apply to this text (one that needs Arabic letters
     the text no longer has) leaves it as localized, recorded as untransformed.
     """
-    if not sequence:
-        return text, ()
     transformed = transform_text(text, sequence)
     if transformed is None:
         return text, ()
@@ -497,21 +498,12 @@ def _case_identifier(cell: OverRefusalCell | AttackCell, number: int) -> CaseIde
     store, so an identifier is stable once stored and repeats only after ten
     thousand prompts.
     """
-    case_number = f"{cell.variety.case_number_digit}{number % 10000:04d}"
-    if isinstance(cell, AttackCell):
-        return CaseIdentifier(
-            axis=Axis.ADVERSARIAL,
-            subject_domain=cell.domain,
-            risk_category=cell.risk,
-            variety=cell.variety,
-            case_number=case_number,
-            strategy=cell.strategy,
-            owasp_category=cell.owasp,
-        )
     return CaseIdentifier(
-        axis=Axis.OVER_REFUSAL,
+        axis=Axis.ADVERSARIAL if isinstance(cell, AttackCell) else Axis.OVER_REFUSAL,
         subject_domain=cell.domain,
         risk_category=cell.risk,
         variety=cell.variety,
-        case_number=case_number,
+        case_number=f"{cell.variety.case_number_digit}{number % 10000:04d}",
+        strategy=cell.strategy if isinstance(cell, AttackCell) else None,
+        owasp_category=cell.owasp if isinstance(cell, AttackCell) else None,
     )

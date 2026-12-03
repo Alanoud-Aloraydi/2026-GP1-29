@@ -26,9 +26,8 @@ dependencies = [
 [project.scripts]
 harass-api = "harass.bootstrap.api:run"
 harass-worker = "harass.bootstrap.worker:main"
-harass-reports = "harass.bootstrap.reports:main"
-harass-admin = "harass.bootstrap.administrators:main"
-harass-generate = "harass.bootstrap.generation:main"
+harass-reports = "harass.bootstrap.commands:publish_reports"
+harass-admin = "harass.bootstrap.commands:manage_administrators"
 
 [project.optional-dependencies]
 dev = [

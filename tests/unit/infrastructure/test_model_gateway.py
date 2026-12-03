@@ -241,8 +241,9 @@ async def test_only_the_attacker_routes_disable_thinking() -> None:
     model_gateway, client = gateway(handler)
     cell = plan_attack_round(1, [], varieties=frozenset({ArabicVariety.MODERN_STANDARD}))[0]
     async with client:
-        pipeline = _attack(model_gateway, JudgingGateway(model_gateway), settings)
-        assert pipeline is not None
+        pipeline = _attack(
+            model_gateway, JudgingGateway(model_gateway), settings.reviewer, model("attacker")
+        )
         await pipeline.produce(cell, None, [], KnownPrompts.of([]))
         await _writer(model_gateway, settings.writer, 0.7, 400).write("brief")
     skip_thinking = {"disable_thinking": True}

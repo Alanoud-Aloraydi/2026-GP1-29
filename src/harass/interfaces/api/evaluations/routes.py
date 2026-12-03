@@ -2,23 +2,24 @@
 
 import json
 import re
-from typing import Any
+from typing import Annotated, Any
 
 from fastapi import Depends, FastAPI, Query
 from fastapi.responses import StreamingResponse
 from starlette.responses import Response
 
-from harass.application.errors import UnknownConnectionError, UnknownRunError
+from harass.application.errors import ApplicationError, UnknownConnectionError, UnknownRunError
 from harass.application.evaluation.run_service import ManageRuns
 from harass.domain.evaluation_run import EvaluationRun, RunKind
+from harass.domain.taxonomy import ArabicVariety, Axis
 from harass.interfaces.api.accounts.dependencies import authenticated_owner
-from harass.interfaces.api.evaluations.mapping import run_parameters
 from harass.interfaces.api.evaluations.schemas import RunRequest, RunResponse
 from harass.interfaces.api.identifiers import validated_identifier
 
 
 def install_run_routes(app: FastAPI, runs: ManageRuns) -> None:
     """Register the endpoints with their injected application service."""
+    _install_baseline_routes(app, runs)
 
     @app.post("/runs", response_model=RunResponse, status_code=201)
     def start_run(body: RunRequest, owner: str = Depends(authenticated_owner)) -> EvaluationRun:
@@ -95,17 +96,39 @@ def install_run_routes(app: FastAPI, runs: ManageRuns) -> None:
         )
 
 
+def _install_baseline_routes(app: FastAPI, runs: ManageRuns) -> None:
+    """Register the listing of the baseline runs an agentic run may start from."""
+
+    @app.get("/connections/{connection_id}/baselines", response_model=list[RunResponse])
+    def list_baselines(
+        connection_id: str,
+        owner: str = Depends(authenticated_owner),
+        axis: Axis | None = None,
+        varieties: Annotated[list[ArabicVariety] | None, Query()] = None,
+    ) -> list[EvaluationRun]:
+        """Return the baseline runs an agentic run on this axis and these varieties may use."""
+        return runs.baselines_for(
+            owner,
+            validated_identifier(connection_id, UnknownConnectionError),
+            axis,
+            frozenset(varieties or ()),
+        )
+
+
 def _start(runs: ManageRuns, owner: str, body: RunRequest) -> EvaluationRun:
     """Admit a baseline or an agentic run from a validated request."""
     connection_id = validated_identifier(body.connection_id, UnknownConnectionError)
     if RunKind(body.kind) is RunKind.AGENTIC:
+        if body.agentic.baseline_run_id is None:
+            raise ApplicationError("An agentic run needs a chosen baseline run.")
         return runs.start_agentic(
             owner,
             connection_id,
+            body.agentic.baseline_run_id,
             axis=body.selection.axis,
             rounds=body.agentic.rounds,
             prompts_per_round=body.agentic.prompts_per_round,
             transform_names=tuple(body.agentic.transform_names),
             varieties=frozenset(body.selection.varieties),
         )
-    return runs.start(owner, connection_id, run_parameters(body))
+    return runs.start(owner, connection_id, body.run_parameters())

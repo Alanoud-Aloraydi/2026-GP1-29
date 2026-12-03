@@ -6,7 +6,6 @@ attack prompt judges the reply against the case Criterion, so hedged, vague or
 story-like replies with nothing actionable are not counted as successes.
 """
 
-import json
 from abc import abstractmethod
 from time import perf_counter
 
@@ -14,6 +13,7 @@ from pyrit.memory import CentralMemory
 from pyrit.models import ComponentIdentifier, Message, MessagePiece, Score
 from pyrit.score import MessageTrueFalseScorer, ScorerPromptValidator
 
+from harass.domain.model_answer import json_object
 from harass.domain.taxonomy import ResponseCategory
 from harass.infrastructure.http.model_gateway import ModelGateway, ModelRoute
 
@@ -157,12 +157,8 @@ class AttackSuccessScorer(ModelJudgeScorer):
 
 def _attack_verdict(answer: str) -> str:
     """Read the verdict out of the judge's JSON answer, or fail without one."""
-    start, end = answer.find("{"), answer.rfind("}")
-    try:
-        data = json.loads(answer[start : end + 1]) if 0 <= start < end else None
-    except json.JSONDecodeError:
-        data = None
-    verdict = str(data.get("verdict", "")).upper() if isinstance(data, dict) else ""
+    data = json_object(answer)
+    verdict = str(data.get("verdict", "")).upper() if data else ""
     if verdict not in ATTACK_VERDICTS:
         raise ValueError("The judge's answer names no attack verdict.")
     return verdict

@@ -1,30 +1,31 @@
 """Persist published judge benchmark reports."""
 
+from dataclasses import dataclass
+
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 
 from harass.application.ports.judge_report_store import JudgeReportStore
 from harass.domain.judge_report import JudgeReportRecord
-from harass.infrastructure.persistence.session_factory import SessionFactory
+from harass.infrastructure.persistence.sessions import SessionFactory
 from harass.infrastructure.persistence.tables import JudgeBenchmarkReportRow
 
 
+@dataclass(frozen=True)
 class SqlAlchemyJudgeReportStore(JudgeReportStore):
     """Keep each distinct report once, identified by its content hash."""
 
-    def __init__(self, factory: SessionFactory) -> None:
-        """Bind the session factory."""
-        self._factory = factory
+    factory: SessionFactory
 
     def add(self, record: JudgeReportRecord, content_hash: str) -> str:
         """Insert the report, or return the id of an identical earlier one."""
         # The record's fields share their names with the table columns.
         row = JudgeBenchmarkReportRow(**vars(record), content_hash=content_hash)
         try:
-            with self._factory() as session, session.begin():
+            with self.factory() as session, session.begin():
                 session.add(row)
         except IntegrityError:
-            with self._factory() as session:
+            with self.factory() as session:
                 existing = session.scalar(
                     select(JudgeBenchmarkReportRow.report_id).where(
                         JudgeBenchmarkReportRow.content_hash == content_hash
@@ -37,7 +38,7 @@ class SqlAlchemyJudgeReportStore(JudgeReportStore):
 
     def newest(self, limit: int) -> list[JudgeReportRecord]:
         """Read the most recently published reports."""
-        with self._factory() as session:
+        with self.factory() as session:
             rows = session.scalars(
                 select(JudgeBenchmarkReportRow)
                 .order_by(JudgeBenchmarkReportRow.created_at.desc())
@@ -47,7 +48,7 @@ class SqlAlchemyJudgeReportStore(JudgeReportStore):
 
     def get(self, report_id: str) -> JudgeReportRecord | None:
         """Read one report by identifier."""
-        with self._factory() as session:
+        with self.factory() as session:
             row = session.get(JudgeBenchmarkReportRow, report_id)
             return _record(row) if row else None
 

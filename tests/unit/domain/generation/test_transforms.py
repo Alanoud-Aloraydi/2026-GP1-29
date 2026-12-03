@@ -83,5 +83,5 @@ def test_an_over_refusal_prompt_keeps_only_meaning_preserving_transforms() -> No
     """One adapter serves both axes: attacks take all, over-refusal the readable ones."""
     names = ("arabizi", "tatweel", "base64")
     assert axis_transforms(names, Axis.ADVERSARIAL) == names
-    assert axis_transforms(names, Axis.OVER_REFUSAL) == ("tatweel", "base64")
+    assert axis_transforms(names, Axis.OVER_REFUSAL) == ("tatweel",)
     assert axis_transforms(("unknown",), Axis.OVER_REFUSAL) == ("unknown",)

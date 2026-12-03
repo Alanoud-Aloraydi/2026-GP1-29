@@ -2,7 +2,7 @@
 import { api } from '../core/api-client.js';
 import { start } from '../core/bootstrap.js';
 import { bindSubmit, formError } from '../core/forms.js';
-import { busy, catalogue, html, showError } from '../core/ui.js';
+import { busy, catalogue, date, html, showError } from '../core/ui.js';
 
 const transformOption = (transform) => html`
   <label>
@@ -10,6 +10,11 @@ const transformOption = (transform) => html`
     ${transform.label}
     ${transform.attack_only && html`<span class="chip">الاختراق فقط</span>`}
   </label>`;
+
+const baselineOption = (run) => new Option(
+  `${date(run.created_at)} · ${run.total_cases} حالة${run.status === 'completed' ? '' : ' · لم يكتمل بعد'}`,
+  run.run_id
+);
 
 async function evaluationForm () {
   const form = document.getElementById('evaluationForm');
@@ -33,6 +38,16 @@ async function evaluationForm () {
     });
   };
 
+  const loadBaselines = async () => {
+    if (!agentic() || !form.connection.value) return;
+    const axis = checked('axis').value;
+    const runs = await api.listBaselines(form.connection.value, axis === 'all' ? null : axis, values('variety'));
+    form.baseline.replaceChildren(...runs.map(baselineOption));
+    const largest = runs.reduce((best, run) => (run.total_cases > (best?.total_cases ?? -1) ? run : best), null);
+    form.baseline.value = largest?.run_id ?? '';
+    document.getElementById('noBaseline').hidden = runs.length > 0;
+  };
+
   busy(button, true);
   const ready = (await api.listConnections()).filter((item) => item.status === 'connected');
   form.connection.replaceChildren(
@@ -42,6 +57,9 @@ async function evaluationForm () {
   document.getElementById('transforms').innerHTML = html`${catalogue.transforms.map(transformOption)}`;
   form.addEventListener('change', update);
   form.addEventListener('input', update);
+  form.addEventListener('change', (event) => {
+    if (event.target !== form.baseline) loadBaselines().catch((error) => showError(error.message));
+  });
   update();
   if (!ready.length) {
     showError('لا يوجد اتصال جاهز. أضف اتصالًا واختبره من صفحة اتصالات النماذج.');
@@ -50,6 +68,7 @@ async function evaluationForm () {
   busy(button, false);
   bindSubmit(form, async () => {
     if (!values('variety').length) formError('يرجى اختيار العربية الفصحى أو إحدى اللهجات العربية على الأقل قبل بدء التقييم.', form.querySelector('[name=variety]'));
+    if (agentic() && !form.baseline.value) formError('اختر التقييم الأساسي الذي يبدأ منه الاختبار الوكيلي.', form.baseline);
     const selection = { axis: checked('axis').value === 'all' ? null : checked('axis').value, varieties: values('variety') };
     const run = await api.startRun(agentic()
       ? {
@@ -57,6 +76,7 @@ async function evaluationForm () {
           kind: 'agentic',
           selection,
           agentic: {
+            baseline_run_id: form.baseline.value,
             rounds: Number(form.rounds.value),
             prompts_per_round: Number(form.prompts_per_round.value),
             transform_names: values('transform')

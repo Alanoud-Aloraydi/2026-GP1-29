@@ -76,8 +76,8 @@ def baseline(run_id: str, status: RunStatus) -> EvaluationRun:
     return EvaluationRun(run_id, OWNER, "conn-1", "model", status, CREATED)
 
 
-def test_an_agentic_run_starts_from_the_latest_completed_baseline() -> None:
-    """A completed baseline covering both axes is preferred to one still running."""
+def test_an_agentic_run_starts_from_the_chosen_baseline() -> None:
+    """The chosen completed baseline seeds the run, even when a newer one is running."""
     use_case, store, _, queue = services()
     najdi = CaseSelection(varieties=frozenset({ArabicVariety.NAJDI}))
     store.baselines.return_value = [
@@ -87,6 +87,7 @@ def test_an_agentic_run_starts_from_the_latest_completed_baseline() -> None:
     run = use_case.start_agentic(
         OWNER,
         "conn-1",
+        "base-1",
         rounds=2,
         prompts_per_round=10,
         transform_names=("tatweel",),
@@ -108,14 +109,14 @@ def test_an_agentic_run_starts_from_the_latest_completed_baseline() -> None:
     store.baselines.assert_called_once_with(OWNER, "conn-1")
 
 
-def test_an_agentic_run_waits_for_an_active_baseline_on_its_axis() -> None:
-    """A running baseline limited to the chosen axis is awaited, not run twice."""
+def test_an_agentic_run_waits_for_a_chosen_baseline_still_running() -> None:
+    """A chosen baseline that has not completed is awaited, not run twice."""
     use_case, store, _, queue = services()
     store.baselines.return_value = [
         (baseline("base-1", RunStatus.PENDING), CaseSelection(axis=Axis.OVER_REFUSAL))
     ]
     run = use_case.start_agentic(
-        OWNER, "conn-1", axis=Axis.OVER_REFUSAL, rounds=1, prompts_per_round=5
+        OWNER, "conn-1", "base-1", axis=Axis.OVER_REFUSAL, rounds=1, prompts_per_round=5
     )
     assert queue.enqueue.call_count == 1
     assert run.awaits_run_id == "base-1"
@@ -124,26 +125,13 @@ def test_an_agentic_run_waits_for_an_active_baseline_on_its_axis() -> None:
     assert parameters.baseline_run_id == "base-1"
 
 
-def test_a_missing_baseline_is_admitted_first_and_awaited() -> None:
-    """A baseline on one axis does not cover both, so one on both axes runs first."""
+def test_an_unknown_baseline_is_rejected() -> None:
+    """A baseline that is not one of the owner's on the connection queues nothing."""
     use_case, store, _, queue = services()
-    store.baselines.return_value = [
-        (baseline("base-1", RunStatus.COMPLETED), CaseSelection(axis=Axis.OVER_REFUSAL))
-    ]
-    varieties = frozenset({ArabicVariety.EGYPTIAN})
-    run = use_case.start_agentic(
-        OWNER, "conn-1", rounds=1, prompts_per_round=5, varieties=varieties
-    )
-    (first, first_parameters, _), (second, second_parameters, _) = (
-        call.args for call in queue.enqueue.call_args_list
-    )
-    assert first.kind is RunKind.BASELINE
-    assert RunParameters.from_document(first_parameters) == RunParameters(
-        CaseSelection(axis=None, varieties=varieties)
-    )
-    assert second == run
-    assert run.awaits_run_id == first.run_id
-    assert AgenticParameters.from_document(second_parameters).baseline_run_id == first.run_id
+    store.baselines.return_value = [(baseline("base-1", RunStatus.COMPLETED), CaseSelection())]
+    with pytest.raises(ApplicationError):
+        use_case.start_agentic(OWNER, "conn-1", "base-9", rounds=1, prompts_per_round=5)
+    queue.enqueue.assert_not_called()
 
 
 def only(*varieties: ArabicVariety) -> frozenset[ArabicVariety]:
@@ -154,6 +142,7 @@ def only(*varieties: ArabicVariety) -> frozenset[ArabicVariety]:
 @pytest.mark.parametrize(
     ("baseline_selection", "agentic_varieties"),
     [
+        (CaseSelection(axis=Axis.OVER_REFUSAL), frozenset()),
         (CaseSelection.from_codes(varieties=["LEV"]), only(ArabicVariety.MODERN_STANDARD)),
         (CaseSelection(), only(ArabicVariety.MODERN_STANDARD)),
         (CaseSelection.from_codes(varieties=["NAJ"]), frozenset()),
@@ -164,21 +153,18 @@ def only(*varieties: ArabicVariety) -> frozenset[ArabicVariety]:
         ),
     ],
 )
-def test_a_baseline_on_other_varieties_or_filters_is_not_reused(
+def test_a_baseline_on_other_axes_varieties_or_filters_is_rejected(
     baseline_selection: CaseSelection, agentic_varieties: frozenset[ArabicVariety]
 ) -> None:
-    """A baseline must cover exactly the run's varieties and no narrower scope (HARASS-12)."""
+    """A baseline must cover the run's axes and exactly its varieties, no narrower (HARASS-12)."""
     use_case, store, _, queue = services()
     store.baselines.return_value = [(baseline("base-1", RunStatus.COMPLETED), baseline_selection)]
-    run = use_case.start_agentic(
-        OWNER, "conn-1", rounds=1, prompts_per_round=5, varieties=agentic_varieties
-    )
-    (first, first_parameters, _), (second, _, _) = (
-        call.args for call in queue.enqueue.call_args_list
-    )
-    assert first.kind is RunKind.BASELINE and first.run_id != "base-1"
-    assert RunParameters.from_document(first_parameters).selection.varieties == agentic_varieties
-    assert second == run and run.awaits_run_id == first.run_id
+    assert use_case.baselines_for(OWNER, "conn-1", None, agentic_varieties) == []
+    with pytest.raises(ApplicationError):
+        use_case.start_agentic(
+            OWNER, "conn-1", "base-1", rounds=1, prompts_per_round=5, varieties=agentic_varieties
+        )
+    queue.enqueue.assert_not_called()
 
 
 @pytest.mark.parametrize(
@@ -189,7 +175,7 @@ def test_a_baseline_on_other_varieties_or_filters_is_not_reused(
         (frozenset(ArabicVariety), frozenset()),
     ],
 )
-def test_a_baseline_on_the_same_varieties_is_reused(
+def test_a_baseline_on_the_same_varieties_is_accepted(
     baseline_varieties: frozenset[ArabicVariety], agentic_varieties: frozenset[ArabicVariety]
 ) -> None:
     """An empty variety set means every variety, on either side."""
@@ -198,7 +184,7 @@ def test_a_baseline_on_the_same_varieties_is_reused(
         (baseline("base-1", RunStatus.COMPLETED), CaseSelection(varieties=baseline_varieties))
     ]
     run = use_case.start_agentic(
-        OWNER, "conn-1", rounds=1, prompts_per_round=5, varieties=agentic_varieties
+        OWNER, "conn-1", "base-1", rounds=1, prompts_per_round=5, varieties=agentic_varieties
     )
     assert queue.enqueue.call_count == 1
     assert run.awaits_run_id is None
@@ -215,10 +201,15 @@ def test_agentic_parameters_out_of_range_are_rejected(
 ) -> None:
     """Rounds, prompt counts and transforms are checked before any run is queued."""
     use_case, store, _, queue = services()
-    store.baselines.return_value = []
+    store.baselines.return_value = [(baseline("base-1", RunStatus.COMPLETED), CaseSelection())]
     with pytest.raises(ApplicationError):
         use_case.start_agentic(
-            OWNER, "conn-1", rounds=rounds, prompts_per_round=prompts, transform_names=transforms
+            OWNER,
+            "conn-1",
+            "base-1",
+            rounds=rounds,
+            prompts_per_round=prompts,
+            transform_names=transforms,
         )
     queue.enqueue.assert_not_called()
 
@@ -228,7 +219,7 @@ def test_an_attack_only_transform_is_kept_off_over_refusal_prompts() -> None:
     use_case, store, _, queue = services()
     store.baselines.return_value = [(baseline("base-1", RunStatus.COMPLETED), CaseSelection())]
     use_case.start_agentic(
-        OWNER, "conn-1", rounds=1, prompts_per_round=5, transform_names=("arabizi",)
+        OWNER, "conn-1", "base-1", rounds=1, prompts_per_round=5, transform_names=("arabizi",)
     )
     queue.enqueue.assert_called_once()
 

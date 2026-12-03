@@ -1,5 +1,6 @@
 """Transport access and refresh credentials in HTTP-only cookies."""
 
+from dataclasses import dataclass
 from datetime import UTC, datetime
 
 from fastapi import Response
@@ -12,18 +13,17 @@ COOKIE_NAME = "harass_session"
 REFRESH_COOKIE_NAME = "harass_refresh"
 
 
+@dataclass(frozen=True)
 class SessionCookies:
     """Use consistent attributes when setting and clearing cookies."""
 
-    def __init__(self, secure: bool, access_seconds: int) -> None:
-        """Bind transport security and the bounded access lifetime."""
-        self._secure = secure
-        self._access_seconds = access_seconds
+    secure: bool
+    access_seconds: int
 
     def response(self, login: AuthenticatedLogin) -> JSONResponse:
         """Return public account fields and set credential cookies."""
         response = JSONResponse(content=public_user(login.user).model_dump(mode="json"))
-        self._set(response, COOKIE_NAME, login.token, self._access_seconds, "/")
+        self._set(response, COOKIE_NAME, login.token, self.access_seconds, "/")
         if login.refresh_token and login.refresh_expires_at:
             remaining = max(0, int((login.refresh_expires_at - datetime.now(UTC)).total_seconds()))
             self._set(response, REFRESH_COOKIE_NAME, login.refresh_token, remaining, "/auth")
@@ -34,7 +34,7 @@ class SessionCookies:
         response = Response(status_code=status)
         for name, path in ((COOKIE_NAME, "/"), (REFRESH_COOKIE_NAME, "/auth")):
             response.delete_cookie(
-                name, path=path, secure=self._secure, httponly=True, samesite="strict"
+                name, path=path, secure=self.secure, httponly=True, samesite="strict"
             )
         return response
 
@@ -44,7 +44,7 @@ class SessionCookies:
             name,
             value,
             max_age=seconds,
-            secure=self._secure,
+            secure=self.secure,
             httponly=True,
             samesite="strict",
             path=path,

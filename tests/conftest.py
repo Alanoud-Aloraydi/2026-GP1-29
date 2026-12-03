@@ -60,9 +60,8 @@ def pytest_report_header() -> str:
 
 def pytest_generate_tests(metafunc: pytest.Metafunc) -> None:
     """Run the storage tests on every database the environment offers."""
-    for name in ("database_engine", "storage"):
-        if name in metafunc.fixturenames:
-            metafunc.parametrize(name, DIALECTS, indirect=True)
+    if "database_engine" in metafunc.fixturenames:
+        metafunc.parametrize("database_engine", DIALECTS, indirect=True)
 
 
 @pytest.fixture

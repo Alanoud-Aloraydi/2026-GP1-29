@@ -11,7 +11,7 @@ from harass.application.accounts.errors import InvalidAccountActionError, Passwo
 from harass.application.accounts.recovery import AccountRecovery
 from harass.interfaces.api.accounts.cookies import SessionCookies
 from harass.interfaces.api.accounts.dependencies import authenticated_user
-from harass.interfaces.api.accounts.recovery_schemas import (
+from harass.interfaces.api.accounts.schemas import (
     AccountTokenRequest,
     PasswordResetRequest,
     RecoveryEmailRequest,

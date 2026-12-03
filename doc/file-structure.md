@@ -112,8 +112,7 @@ Maintained source files and their responsibilities. Generated files, local secre
 │       │   ├── reporting/
 │       │   │   ├── __init__.py                                     # Framework-independent report projections and serialization.
 │       │   │   ├── agentic_document.py                             # Serialize an agentic run into the JSON document its report page reads.
-│       │   │   ├── document.py                                     # Serialize evaluation reports into JSON-compatible documents.
-│       │   │   └── labels.py                                       # Arabic labels under which verdicts and metrics are presented to readers.
+│       │   │   └── document.py                                     # Serialize evaluation reports into JSON-compatible documents.
 │       │   ├── __init__.py                                         # Use cases orchestrating the domain through abstract ports.
 │       │   ├── connections.py                                      # Use case: add, update, list and test clients' model connections.
 │       │   ├── errors.py                                           # Errors that are part of the application port contracts.
@@ -121,15 +120,14 @@ Maintained source files and their responsibilities. Generated files, local secre
 │       ├── bootstrap/
 │       │   ├── __init__.py                                         # Composition root wiring adapters to ports.
 │       │   ├── accounts.py                                         # Compose account authentication and optional mail delivery at startup.
-│       │   ├── administrators.py                                   # Composition root of the administrator access command.
 │       │   ├── api.py                                              # Composition root of the HTTP API.
+│       │   ├── commands.py                                         # Composition roots of the administrator command-line tools.
 │       │   ├── database.py                                         # Shared startup steps: the environment file, the database and the judge slot.
 │       │   ├── evaluation.py                                       # Compose evaluation dependencies and configuration fingerprints.
 │       │   ├── execution_profile.py                                # Fingerprint execution inputs before admitting or resuming durable work.
-│       │   ├── generation.py                                       # Composition root of the prompt generation command.
+│       │   ├── generation.py                                       # Composition root of the agentic generator that the worker runs.
 │       │   ├── health.py                                           # Bounded health probes for the HTTP process and durable worker heartbeat.
 │       │   ├── migrate.py                                          # Apply explicit database migrations as a standalone deployment step.
-│       │   ├── reports.py                                          # Composition root of the judge report publishing command.
 │       │   └── worker.py                                           # Independent durable evaluation worker sharing the API's PostgreSQL queue.
 │       ├── domain/
 │       │   ├── __init__.py                                         # Define framework-independent Arabic safety evaluation rules.
@@ -157,6 +155,7 @@ Maintained source files and their responsibilities. Generated files, local secre
 │       │   │   └── transforms.py                               # Auditable Arabic surface transforms with explicit composition properties.
 │       │   ├── judge_report.py                                     # Published benchmark reports of response judges.
 │       │   ├── metrics.py                                          # Safety metrics computed from judged case outcomes.
+│       │   ├── model_answer.py                                     # Read the JSON object out of a model's free-text answer.
 │       │   ├── model_connection.py                                 # A client's saved connection to a model under evaluation.
 │       │   ├── owasp_scenario.py                                   # Define synthetic single-turn OWASP LLM scenarios.
 │       │   ├── seed_library.py                                     # Group linguistic variants by unambiguous base-case identity.
@@ -165,7 +164,6 @@ Maintained source files and their responsibilities. Generated files, local secre
 │       ├── infrastructure/
 │       │   ├── dataset/
 │       │   │   ├── __init__.py                                     # Readers of the project dataset.
-│       │   │   ├── card_file.py                                    # Read the generator's pattern cards from a JSON lines file.
 │       │   │   └── spreadsheet_seed_source.py                      # Seed source reading evaluation cases from the dataset spreadsheet.
 │       │   ├── http/
 │       │   │   ├── __init__.py                                     # HTTP adapters.
@@ -180,21 +178,7 @@ Maintained source files and their responsibilities. Generated files, local secre
 │       │   ├── persistence/
 │       │   │   ├── migrations/
 │       │   │   │   ├── versions/
-│       │   │   │   │   ├── 0001_accounts_runs.py                   # Create accounts, connections and evaluation storage.
-│       │   │   │   │   ├── 0002_research_limits.py                 # Add internal research archive and shared request limits.
-│       │   │   │   │   ├── 0003_durable_runs.py                    # Add durable jobs, fenced worker slots and paged attempt evidence.
-│       │   │   │   │   ├── 0004_execution_controls.py              # Connection revisions and explicit evaluation lifecycle history.
-│       │   │   │   │   ├── 0005_integrity_uuid.py                  # Native PostgreSQL entity identifiers and ownership integrity.
-│       │   │   │   │   ├── 0006_rotating_sessions.py               # Add bounded refresh-token rotation to revocable account sessions.
-│       │   │   │   │   ├── 0007_account_actions.py                 # Add optional email verification and hashed single-use account actions.
-│       │   │   │   │   ├── 0008_user_roles.py                      # Add the account role, defaulting every existing account to a plain user.
-│       │   │   │   │   ├── 0009_judge_benchmark_reports.py         # Store published judge benchmark reports for administrators.
-│       │   │   │   │   ├── 0010_generator_benchmark_reports.py     # Store published prompt-generator benchmark reports for administrators.
-│       │   │   │   │   └── 0011_drop_generator_reports.py          # Drop the prompt-generator benchmark reports, which the site no longer shows.
-│       │   │   │   │   ├── 0012_generation.py                  # Store the prompt generator's cards, prompts, outcomes and lessons.
-│       │   │   │   │   ├── 0013_generation_attacks.py          # Store attack prompts beside over-refusal ones, with every stage and the reply.
-│       │   │   │   │   ├── 0014_baseline_only_runs.py          # Keep one baseline attempt per case: drop template attempts and the archive.
-│       │   │   │   │   └── 0015_agentic_runs.py                # Run the agentic generator as an evaluation run that learns on both axes.
+│       │   │   │   │   └── 0001_schema.py                          # Create the whole schema in one revision, squashed from fifteen.
 │       │   │   │   ├── env.py                                      # Run migrations using environment or injected connection settings.
 │       │   │   │   └── script.py.mako                              # Defines the template used to generate Alembic revisions.
 │       │   │   ├── tables/
@@ -206,10 +190,9 @@ Maintained source files and their responsibilities. Generated files, local secre
 │       │   │   │   ├── generation.py                               # Tables of the prompt generator: its cards, prompts, outcomes and lessons.
 │       │   │   │   └── judge_reports.py                            # Judge benchmark reports published for administrators.
 │       │   │   ├── __init__.py                                     # PostgreSQL persistence for project-level data.
-│       │   │   ├── job_sessions.py                                 # Transactional job storage and worker ownership checks.
 │       │   │   ├── row_mapping.py                                  # Convert persisted evaluation rows and restore UTC timestamps.
 │       │   │   ├── schema.py                                       # Explicit schema readiness checks before production storage is used.
-│       │   │   ├── session_factory.py                              # Type contract for independent SQLAlchemy database sessions.
+│       │   │   ├── sessions.py                                     # Database sessions: their factory type, transactional job work and portable upserts.
 │       │   │   ├── sqlalchemy_account_actions.py                   # Consume account actions atomically and revoke stale credentials.
 │       │   │   ├── sqlalchemy_authentication.py                    # Persist accounts and revocable sessions transactionally.
 │       │   │   ├── sqlalchemy_connections.py                       # Persist owned model connections and encrypted credentials.
@@ -218,8 +201,7 @@ Maintained source files and their responsibilities. Generated files, local secre
 │       │   │   ├── sqlalchemy_journal.py                           # Commit attempt evidence under fenced worker leases.
 │       │   │   ├── sqlalchemy_judge_reports.py                     # Persist published judge benchmark reports.
 │       │   │   ├── sqlalchemy_request_limiter.py                   # Database-backed fixed-window counters shared by all API workers.
-│       │   │   ├── sqlalchemy_runs.py                              # Read evaluation histories and their report documents.
-│       │   │   └── upsert.py                                       # Build atomic inserts for PostgreSQL and SQLite.
+│       │   │   └── sqlalchemy_runs.py                              # Read evaluation histories and their report documents.
 │       │   ├── pyrit/
 │       │   │   ├── scoring/
 │       │   │   │   ├── __init__.py                                 # Judge-model scorers built on PyRIT.
@@ -230,8 +212,6 @@ Maintained source files and their responsibilities. Generated files, local secre
 │       │   │   ├── attempt_outcome.py                              # Conversion of stored PyRIT verdicts into auditable application outcomes.
 │       │   │   ├── judge_request_audit.py                          # Count judge HTTP calls without recording request content.
 │       │   │   └── target_builder.py                               # Build PyRIT targets for the evaluated models.
-│       │   ├── reporting/
-│       │   │   └── __init__.py                                     # Report export adapters.
 │       │   ├── security/
 │       │   │   ├── __init__.py                                     # Secret protection adapters.
 │       │   │   ├── common_passwords.sha256                         # Stores blocked-password digests without plaintext passwords.
@@ -248,7 +228,6 @@ Maintained source files and their responsibilities. Generated files, local secre
 │       │   │   │   ├── dependencies.py                             # Resolve account ownership from signed, revocable session cookies.
 │       │   │   │   ├── policy.py                                   # Same-origin mutation checks and shared authentication request limits.
 │       │   │   │   ├── recovery_routes.py                          # Feature-gated account-email routes with generic delivery acknowledgments.
-│       │   │   │   ├── recovery_schemas.py                         # Bound recovery inputs without exposing action tokens in diagnostics.
 │       │   │   │   ├── routes.py                                   # Same-origin cookie authentication routes and owner dependency.
 │       │   │   │   └── schemas.py                                  # Validated account inputs and public session representations.
 │       │   │   ├── admin/
@@ -260,23 +239,16 @@ Maintained source files and their responsibilities. Generated files, local secre
 │       │   │   │   └── schemas.py                                  # Validate model connection requests and public response fields.
 │       │   │   ├── evaluations/
 │       │   │   │   ├── __init__.py                                 # HTTP interfaces for evaluation admission and evidence.
-│       │   │   │   ├── catalogue.py                                # Authenticated evaluation catalogue metadata.
-│       │   │   │   ├── labels.py                                   # Arabic catalogue labels shared by HTTP metadata and report presentation.
-│       │   │   │   ├── mapping.py                                  # Map validated HTTP inputs to domain evaluation parameters.
+│       │   │   │   ├── catalogue.py                                # Authenticated evaluation catalogue metadata and its Arabic labels.
 │       │   │   │   ├── routes.py                                   # Evaluation admission, lifecycle control and streamed evidence endpoints.
 │       │   │   │   └── schemas.py                                  # Validate evaluation selections and lifecycle response fields.
-│       │   │   ├── middleware/
-│       │   │   │   ├── __init__.py                                 # HTTP transport admission and response protections.
-│       │   │   │   ├── body_limit.py                               # Bound incoming request bodies before JSON parsing or password work.
-│       │   │   │   └── security_headers.py                         # Browser security headers for same-origin HTML and authenticated API.
 │       │   │   ├── __init__.py                                     # REST API delivery built on FastAPI.
 │       │   │   ├── app.py                                          # FastAPI application exposing connection and run management over HTTP.
+│       │   │   ├── middleware.py                                   # Bound request bodies and set browser security headers.
 │       │   │   └── identifiers.py                                  # Validate entity identifiers taken from request paths.
 │       │   ├── cli/
 │       │   │   ├── __init__.py                                     # Command-line delivery.
-│       │   │   ├── administrator_command.py                        # Administrator access commands with the service injected.
-│       │   │   ├── generation_command.py                           # Import pattern cards, or run one round on either axis, with the services injected.
-│       │   │   └── report_command.py                               # Publish judge benchmark report files with the storage injected.
+│       │   │   └── commands.py                                     # Administrator command-line tools, with their services and storage injected.
 │       │   └── __init__.py                                         # Delivery mechanisms exposing the use cases.
 │       └── __init__.py                                             # HARASS: Hardened Arabic Red-Teaming And Safety Shield.
 ├── tests/
@@ -321,13 +293,11 @@ Maintained source files and their responsibilities. Generated files, local secre
 │   │   ├── infrastructure/
 │   │   │   ├── test_account_mail.py                                # SMTP transport security and disabled-feature composition checks.
 │   │   │   ├── test_attempt_executor.py                            # Tests for the PyRIT attempt executor.
-│   │   │   ├── test_card_file.py                                   # Tests for reading the generator's pattern cards from a file.
 │   │   │   ├── test_connection_verifier.py                         # Tests for connection verifier.
 │   │   │   ├── test_durable_runs.py                                # Tests for durable runs.
 │   │   │   ├── test_fernet_secret_cipher.py                        # Tests for the Fernet secret cipher.
 │   │   │   ├── test_generation_judges.py                           # Tests for the generator's model-backed reviewers, safety judge and reader.
 │   │   │   ├── test_generation_store.py                            # Tests for the append-only storage of the prompt generator.
-│   │   │   ├── test_judge_server.py                                # Tests for the judge server script, run with stand-ins for the GPU stack.
 │   │   │   ├── test_migrations_and_limits.py                       # Tests for migrations and limits.
 │   │   │   ├── test_model_gateway.py                               # Tests for the generator's model gateway and its judging wrapper.
 │   │   │   ├── test_settings_and_targets.py                        # Tests for system settings and the construction of PyRIT targets.
@@ -336,17 +306,12 @@ Maintained source files and their responsibilities. Generated files, local secre
 │   │   ├── interfaces/
 │   │   │   ├── test_account_recovery.py                            # Account-email gating and single-use recovery on real isolated storage.
 │   │   │   ├── test_admin_routes.py                                # Tests for the administrator-only judge benchmark endpoints.
-│   │   │   ├── test_administrator_command.py                       # Tests for the administrator access command.
 │   │   │   ├── test_api.py                                         # Tests for the HTTP API with in-memory use cases and no real model calls.
 │   │   │   ├── test_authentication.py                              # Tests for authentication.
-│   │   │   ├── test_generation_command.py                          # Tests for the prompt generation command.
-│   │   │   ├── test_product_protocol.py                            # Behavioral tests for the evaluation request protocol and browser contracts.
-│   │   │   └── test_report_command.py                              # Tests for the judge report publish command.
+│   │   │   ├── test_commands.py                                    # Tests for the administrator command-line tools.
+│   │   │   └── test_product_protocol.py                            # Behavioral tests for the evaluation request protocol and browser contracts.
 │   │   └── test_function_length.py                                 # Keep every function short enough to read in one screen.
 │   └── conftest.py                                                 # Shared test fixtures.
-├── tools/
-│   └── judge_host/
-│       └── judge_server.py                                         # Serve a decision model over HTTP for the judge benchmark.
 ├── .dockerignore                                                   # Excludes local and generated files from Docker build contexts.
 ├── .env.example                                                    # Documents environment variables without storing credentials.
 ├── .gitignore                                                      # Excludes secrets, environments, caches, and build output.

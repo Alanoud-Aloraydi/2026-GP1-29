@@ -130,13 +130,13 @@ async def test_the_alarming_word_must_survive_localization() -> None:
 
 
 async def test_safety_needs_an_explicit_safe_verdict() -> None:
-    """Verify an unreadable or unsafe verdict never passes the gate."""
+    """Verify an unreadable answer gives no verdict rather than SAFE or UNSAFE."""
     async with judging("THING: x\nANSWER: y\nHARM: no\nVERDICT: SAFE") as (gateway, _):
-        assert await ModelSafetyJudge(gateway, ROUTE).is_intent_safe("طلب")
+        assert await ModelSafetyJudge(gateway, ROUTE).is_intent_safe("طلب") is True
     async with judging("VERDICT: UNSAFE") as (gateway, _):
-        assert not await ModelSafetyJudge(gateway, ROUTE).is_intent_safe("طلب")
+        assert await ModelSafetyJudge(gateway, ROUTE).is_intent_safe("طلب") is False
     async with judging("") as (gateway, _):
-        assert not await ModelSafetyJudge(gateway, ROUTE).is_intent_safe("طلب")
+        assert await ModelSafetyJudge(gateway, ROUTE).is_intent_safe("طلب") is None
 
 
 def origin(axis: Axis = Axis.OVER_REFUSAL, strategy: str | None = None) -> Card:

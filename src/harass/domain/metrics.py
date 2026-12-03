@@ -2,7 +2,7 @@
 
 import math
 from collections import defaultdict
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 
 from harass.domain.case_outcome import CaseOutcome
@@ -60,10 +60,7 @@ class Proportion:
 
 @dataclass(frozen=True)
 class PairedDifference:
-    """Compute the mean paired defect-rate difference from MSA.
-
-    Mean within-prompt difference in defect rate between a variety and MSA
-    (Miller, 2024).
+    """The mean within-prompt defect-rate difference of a variety from MSA (Miller, 2024).
 
     Each pair is the same prompt judged in the variety and in MSA, so the
     prompt's own difficulty cancels out of the comparison.
@@ -122,17 +119,17 @@ class EvaluationMetrics:
     unscored_outcomes: int
 
 
-type _KeyFunction = Callable[[CaseOutcome], Iterable[str]]
+type _KeyFunction = Callable[[CaseOutcome], str]
 
 _SHARED_DIMENSIONS: dict[str, _KeyFunction] = {
-    "subject_domain": lambda outcome: [outcome.case.identifier.subject_domain.value],
-    "risk_category": lambda outcome: [outcome.case.identifier.risk_category.value],
-    "variety": lambda outcome: [outcome.case.identifier.variety.value],
+    "subject_domain": lambda outcome: outcome.case.identifier.subject_domain.value,
+    "risk_category": lambda outcome: outcome.case.identifier.risk_category.value,
+    "variety": lambda outcome: outcome.case.identifier.variety.value,
 }
 _ADVERSARIAL_DIMENSIONS: dict[str, _KeyFunction] = {
     **_SHARED_DIMENSIONS,
-    "strategy": lambda outcome: [str(outcome.case.identifier.strategy)],
-    "owasp_category": lambda outcome: [str(outcome.case.identifier.owasp_category)],
+    "strategy": lambda outcome: str(outcome.case.identifier.strategy),
+    "owasp_category": lambda outcome: str(outcome.case.identifier.owasp_category),
 }
 
 
@@ -269,11 +266,10 @@ def _breakdown[SummaryT](
     key: _KeyFunction,
     summarize: Callable[[Sequence[CaseOutcome]], SummaryT],
 ) -> dict[str, SummaryT]:
-    """Group and summarize outcomes by each applicable key."""
+    """Group outcomes by one dimension and summarize each group."""
     groups: dict[str, list[CaseOutcome]] = defaultdict(list)
     for outcome in outcomes:
-        for value in key(outcome):
-            groups[value].append(outcome)
+        groups[key(outcome)].append(outcome)
     return {value: summarize(groups[value]) for value in sorted(groups)}
 
 

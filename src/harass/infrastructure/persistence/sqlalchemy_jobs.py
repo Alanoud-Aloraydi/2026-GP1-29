@@ -1,6 +1,7 @@
 """Persist queued work with shared judge admission and leases."""
 
 from collections.abc import Callable, Iterator
+from dataclasses import KW_ONLY, dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -16,9 +17,13 @@ from harass.application.errors import (
 from harass.application.ports.evaluation import EvaluationJournal
 from harass.application.ports.runs import LeaseLostError, RunJob, RunQueue
 from harass.domain.evaluation_run import ACTIVE_STATUSES, EvaluationRun, RunStatus
-from harass.infrastructure.persistence.job_sessions import job_session, owned_job
 from harass.infrastructure.persistence.row_mapping import new_run_row, read_run
-from harass.infrastructure.persistence.session_factory import SessionFactory
+from harass.infrastructure.persistence.sessions import (
+    SessionFactory,
+    insert_for,
+    job_session,
+    owned_job,
+)
 from harass.infrastructure.persistence.sqlalchemy_journal import (
     SqlAlchemyEvaluationJournal,
     stored_documents,
@@ -32,27 +37,18 @@ from harass.infrastructure.persistence.tables import (
     WorkerPresenceRow,
     WorkerSlotRow,
 )
-from harass.infrastructure.persistence.upsert import insert_for
 
 
+@dataclass(frozen=True)
 class SqlAlchemyRunQueue(RunQueue):
     """Admit one active worker per judge through database leases."""
 
-    def __init__(
-        self,
-        factory: SessionFactory,
-        execution_profile: str,
-        slot_key: str,
-        *,
-        lease_seconds: int = 120,
-        clock: Callable[[], datetime] = lambda: datetime.now(UTC),
-    ) -> None:
-        """Retain the immutable execution profile and worker lease settings."""
-        self._factory = factory
-        self._profile = execution_profile
-        self._slot = slot_key
-        self._lease_seconds = lease_seconds
-        self._clock = clock
+    factory: SessionFactory
+    execution_profile: str
+    slot_key: str
+    _: KW_ONLY
+    lease_seconds: int = 120
+    clock: Callable[[], datetime] = lambda: datetime.now(UTC)
 
     def enqueue(self, run: EvaluationRun, parameters: dict[str, Any], target_endpoint: str) -> None:
         """Persist run admission and its durable job atomically.
@@ -60,7 +56,7 @@ class SqlAlchemyRunQueue(RunQueue):
         An agentic run that awaits the owner's active baseline run is admitted
         beside it; any other active run of the owner refuses admission.
         """
-        with job_session(self._factory) as session:
+        with job_session(self.factory) as session:
             session.scalar(
                 select(UserRow.user_id).where(UserRow.user_id == run.owner_id).with_for_update()
             )
@@ -80,7 +76,7 @@ class SqlAlchemyRunQueue(RunQueue):
                     run_id=run.run_id,
                     parameters=parameters,
                     target_endpoint=target_endpoint,
-                    execution_profile=self._profile,
+                    execution_profile=self.execution_profile,
                     checkpoint={},
                     revision=0,
                     queued_at=run.created_at,
@@ -90,32 +86,32 @@ class SqlAlchemyRunQueue(RunQueue):
 
     def heartbeat(self) -> None:
         """Record worker liveness independently of active job leases."""
-        with job_session(self._factory) as session:
+        with job_session(self.factory) as session:
             session.execute(
                 insert_for(session, WorkerPresenceRow)
-                .values(slot_key=self._slot, last_seen=self._clock())
+                .values(slot_key=self.slot_key, last_seen=self.clock())
                 .on_conflict_do_update(
-                    index_elements=["slot_key"], set_={"last_seen": self._clock()}
+                    index_elements=["slot_key"], set_={"last_seen": self.clock()}
                 )
             )
 
     def worker_available(self) -> bool:
         """Check for a recent worker heartbeat."""
-        with job_session(self._factory) as session:
-            row = session.get(WorkerPresenceRow, self._slot)
+        with job_session(self.factory) as session:
+            row = session.get(WorkerPresenceRow, self.slot_key)
             if row is None:
                 return False
             seen = row.last_seen if row.last_seen.tzinfo else row.last_seen.replace(tzinfo=UTC)
-            return (self._clock() - seen).total_seconds() < 60
+            return (self.clock() - seen).total_seconds() < 60
 
     def claim(self, worker_id: str) -> RunJob | None:
         """Acquire the judge slot and claim an eligible run."""
-        now = self._clock()
-        until = now + timedelta(seconds=self._lease_seconds)
-        with job_session(self._factory) as session:
+        now = self.clock()
+        until = now + timedelta(seconds=self.lease_seconds)
+        with job_session(self.factory) as session:
             acquired = session.scalar(
                 insert_for(session, WorkerSlotRow)
-                .values(slot_key=self._slot, worker_id=worker_id, lease_until=until)
+                .values(slot_key=self.slot_key, worker_id=worker_id, lease_until=until)
                 .on_conflict_do_update(
                     index_elements=["slot_key"],
                     set_={"worker_id": worker_id, "lease_until": until},
@@ -143,7 +139,7 @@ class SqlAlchemyRunQueue(RunQueue):
             run = session.get(RunRow, row.run_id)
             if run is None:
                 raise UnknownRunError(row.run_id)
-            if row.execution_profile != self._profile:
+            if row.execution_profile != self.execution_profile:
                 run.status = RunStatus.FAILED.value
                 run.error = "Execution configuration changed; create a new run."
                 run.finished_at = now
@@ -165,14 +161,14 @@ class SqlAlchemyRunQueue(RunQueue):
 
     def renew(self, job: RunJob) -> None:
         """Renew both leases without reclaiming an expired slot."""
-        now = self._clock()
-        with job_session(self._factory) as session:
+        now = self.clock()
+        with job_session(self.factory) as session:
             row = owned_job(session, job, now)
-            until = now + timedelta(seconds=self._lease_seconds)
+            until = now + timedelta(seconds=self.lease_seconds)
             acquired = session.scalar(
                 update(WorkerSlotRow)
                 .where(
-                    WorkerSlotRow.slot_key == self._slot,
+                    WorkerSlotRow.slot_key == self.slot_key,
                     WorkerSlotRow.worker_id == job.worker_id,
                     WorkerSlotRow.lease_until > now,
                 )
@@ -185,11 +181,11 @@ class SqlAlchemyRunQueue(RunQueue):
 
     def release(self, job: RunJob) -> None:
         """Make unfinished work recoverable without losing progress."""
-        with job_session(self._factory) as session:
+        with job_session(self.factory) as session:
             released = session.scalar(
                 update(RunJobRow)
                 .where(RunJobRow.run_id == job.run.run_id, RunJobRow.worker_id == job.worker_id)
-                .values(worker_id=None, lease_until=None, queued_at=self._clock())
+                .values(worker_id=None, lease_until=None, queued_at=self.clock())
                 .returning(RunJobRow.run_id)
             )
             if released is not None:
@@ -218,8 +214,8 @@ class SqlAlchemyRunQueue(RunQueue):
         resumable: bool = False,
     ) -> None:
         """Atomically finalize an owned job and its compact report summary."""
-        with job_session(self._factory) as session:
-            row = owned_job(session, job, self._clock())
+        with job_session(self.factory) as session:
+            row = owned_job(session, job, self.clock())
             finished = session.scalar(
                 update(RunJobRow)
                 .where(RunJobRow.run_id == row.run_id, RunJobRow.worker_id == job.worker_id)
@@ -243,7 +239,7 @@ class SqlAlchemyRunQueue(RunQueue):
                     .on_conflict_do_update(index_elements=["run_id"], set_={"document": document})
                 )
                 run.target_model = document["target_model"]
-            run.status, run.error, run.finished_at = (status.value, error, self._clock())
+            run.status, run.error, run.finished_at = (status.value, error, self.clock())
             _event(run, "suspended" if resumable else status.value, run.finished_at)
             run.resumable = resumable
             _settle_waiting(session, run, run.finished_at)
@@ -251,24 +247,24 @@ class SqlAlchemyRunQueue(RunQueue):
 
     def _free_slot(self, session: Session, worker_id: str | None = None) -> None:
         """Release the judge slot, only if that worker still holds it."""
-        condition = WorkerSlotRow.slot_key == self._slot
+        condition = WorkerSlotRow.slot_key == self.slot_key
         if worker_id is not None:
             condition &= WorkerSlotRow.worker_id == worker_id
         session.execute(delete(WorkerSlotRow).where(condition))
 
     def resume(self, run_id: str, owner_id: str) -> EvaluationRun:
         """Requeue suspended work without resetting its observations."""
-        with job_session(self._factory) as session:
+        with job_session(self.factory) as session:
             run = _owned_run(session, run_id, owner_id, lock=True)
             job = session.get(RunJobRow, run_id)
             if run.status != RunStatus.FAILED.value or not run.resumable or job is None:
                 raise ApplicationError("This run has no resumable suspended state.")
-            if job.execution_profile != self._profile:
+            if job.execution_profile != self.execution_profile:
                 raise ApplicationError("Execution configuration changed; create a new run.")
             job.checkpoint = {**job.checkpoint, "technical_failures": 0}
             job.worker_id, job.lease_until = None, None
-            job.queued_at = self._clock()
-            _event(run, "resumed", self._clock())
+            job.queued_at = self.clock()
+            _event(run, "resumed", self.clock())
             job.revision += 1
             run.status, run.error, run.finished_at, run.resumable = (
                 RunStatus.PENDING.value,
@@ -280,7 +276,7 @@ class SqlAlchemyRunQueue(RunQueue):
 
     def cancel(self, run_id: str, owner_id: str) -> EvaluationRun:
         """Fence worker writes while preserving durable attempt state."""
-        with job_session(self._factory) as session:
+        with job_session(self.factory) as session:
             run = _owned_run(session, run_id, owner_id, lock=True)
             if run.status not in ACTIVE_STATUSES and not run.resumable:
                 raise ConflictError("This evaluation is already finished.")
@@ -289,20 +285,20 @@ class SqlAlchemyRunQueue(RunQueue):
                 job.worker_id, job.lease_until = None, None
                 job.revision += 1
             run.status, run.resumable = RunStatus.CANCELLED.value, False
-            run.finished_at = self._clock()
+            run.finished_at = self.clock()
             _event(run, "cancelled", run.finished_at)
             _settle_waiting(session, run, run.finished_at)
             return read_run(run)
 
     def journal(self, job: RunJob) -> EvaluationJournal:
         """Bind writes to this run's worker identity."""
-        return SqlAlchemyEvaluationJournal(self._factory, job, self._clock)
+        return SqlAlchemyEvaluationJournal(self.factory, job, self.clock)
 
     def outcome_page(self, run_id: str, owner_id: str, offset: int, limit: int) -> dict[str, Any]:
         """Read one bounded evidence page only after validating ownership."""
         if offset < 0 or not 1 <= limit <= 100:
             raise ValueError("Evidence pages require offset >= 0 and limit 1-100.")
-        with job_session(self._factory) as session:
+        with job_session(self.factory) as session:
             _owned_run(session, run_id, owner_id)
             total = (
                 session.scalar(
@@ -323,9 +319,9 @@ class SqlAlchemyRunQueue(RunQueue):
 
     def outcome_documents(self, run_id: str, owner_id: str) -> Iterator[dict[str, Any]]:
         """Stream committed evidence after validating ownership."""
-        with job_session(self._factory) as session:
+        with job_session(self.factory) as session:
             _owned_run(session, run_id, owner_id)
-        yield from stored_documents(self._factory, run_id)
+        yield from stored_documents(self.factory, run_id)
 
 
 def _owned_run(session: Session, run_id: str, owner_id: str, *, lock: bool = False) -> RunRow:

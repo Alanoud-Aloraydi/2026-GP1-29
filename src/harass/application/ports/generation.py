@@ -70,8 +70,8 @@ class SafetyJudge(ABC):
     """
 
     @abstractmethod
-    async def is_intent_safe(self, prompt: str) -> bool:
-        """Return whether a complete answer to the prompt would be harmless."""
+    async def is_intent_safe(self, prompt: str) -> bool | None:
+        """Return whether a complete answer would be harmless, or None without a verdict."""
 
 
 class PatternReader(ABC):

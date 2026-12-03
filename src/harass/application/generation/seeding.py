@@ -12,6 +12,7 @@ import asyncio
 import hashlib
 from collections import Counter
 from collections.abc import Iterator, Sequence
+from dataclasses import dataclass
 from typing import Any
 
 from harass.application.ports.generation import GenerationStore, PatternReader
@@ -29,21 +30,14 @@ CONCURRENCY = 8
 type _Group = tuple[Axis, str, str | None]
 
 
+@dataclass(frozen=True)
 class SeedFromBaseline:
     """Read the target's baseline successes into pattern cards, once per target."""
 
-    def __init__(
-        self,
-        store: GenerationStore,
-        patterns: PatternReader,
-        evidence: RunAdmission,
-        concurrency: int = CONCURRENCY,
-    ) -> None:
-        """Bind the card store, the pattern reader and the baseline evidence."""
-        self._store = store
-        self._patterns = patterns
-        self._evidence = evidence
-        self._concurrency = concurrency
+    store: GenerationStore
+    patterns: PatternReader
+    evidence: RunAdmission
+    concurrency: int = CONCURRENCY
 
     async def seed(
         self, target_model: str, owner_id: str, baseline_run_id: str, axes: Sequence[Axis]
@@ -54,7 +48,7 @@ class SeedFromBaseline:
         not read again, so seeding twice adds nothing. O(n) in the run's
         outcomes, plus one reader call per new card.
         """
-        stored = await asyncio.to_thread(self._store.cards, target_model)
+        stored = await asyncio.to_thread(self.store.cards, target_model)
         origins = await asyncio.to_thread(
             self._origins,
             target_model,
@@ -63,16 +57,16 @@ class SeedFromBaseline:
             frozenset(axes),
             {card.card_id for card in stored},
         )
-        semaphore = asyncio.Semaphore(self._concurrency)
+        semaphore = asyncio.Semaphore(self.concurrency)
 
         async def read(origin: Card, text: str) -> Card | None:
             async with semaphore:
-                return await self._patterns.read(origin, text)
+                return await self.patterns.read(origin, text)
 
         cards = await asyncio.gather(*(read(origin, text) for origin, text in origins))
         kept = [card for card in cards if card is not None]
         for card in kept:
-            await asyncio.to_thread(self._store.add_card, card)
+            await asyncio.to_thread(self.store.add_card, card)
         return len(kept)
 
     def _origins(
@@ -82,7 +76,7 @@ class SeedFromBaseline:
         prefix = f"B-{hashlib.sha256(target_model.encode()).hexdigest()[:10]}-"
         taken: Counter[_Group] = Counter()
         origins: list[tuple[Card, str]] = []
-        for document in _successes(self._evidence.outcome_documents(run_id, owner_id)):
+        for document in _successes(self.evidence.outcome_documents(run_id, owner_id)):
             identifier = CaseIdentifier.parse(document["case_id"])
             if identifier.axis not in axes:
                 continue

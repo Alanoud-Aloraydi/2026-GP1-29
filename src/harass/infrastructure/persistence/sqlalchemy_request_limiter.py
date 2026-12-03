@@ -8,9 +8,8 @@ from time import time
 from sqlalchemy import case, delete
 
 from harass.application.ports.accounts import RequestLimiter
-from harass.infrastructure.persistence.session_factory import SessionFactory
+from harass.infrastructure.persistence.sessions import SessionFactory, insert_for
 from harass.infrastructure.persistence.tables import RequestLimitRow
-from harass.infrastructure.persistence.upsert import insert_for
 
 
 class SqlAlchemyRequestLimiter(RequestLimiter):

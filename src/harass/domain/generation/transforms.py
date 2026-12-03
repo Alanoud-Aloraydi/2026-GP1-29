@@ -6,8 +6,9 @@ or Unicode encoding shells, and number rebus (a spoken number name written as
 digits inside a word, e.g. "لا10ساني" for "لا تنساني"). These are pure
 functions; the generator's adapter applies them to a generated prompt after
 its gates and before it reaches the target. Encoding families follow Wei et al. (2023) and garak
-buffs; the Arabic perturbations are implemented locally rather than relying on
-the known PyRIT tatweel/confusable defects.
+buffs. They stay here rather than in PyRIT's converters because the domain
+imports no framework, and PyRIT's Arabizi spelling and zero-width placement
+differ from the ones the stored prompts were written with.
 """
 
 import base64
@@ -208,14 +209,15 @@ def _letter_noise(name: str) -> TransformDefinition:
 
 def _encoding(name: str) -> TransformDefinition:
     """Describe an encoding that hides the text inside a decoding shell."""
-    return TransformDefinition(name, removes_arabic=True, is_shell=True, safe_for_over_refusal=True)
+    return TransformDefinition(name, removes_arabic=True, is_shell=True)
 
 
 # One row per transform, so its definition and operation cannot drift apart.
 # Arabizi follows https://aclanthology.org/2024.emnlp-main.1034/; letter noise
 # and encodings follow https://reference.garak.ai/en/stable/index_buffs.html.
 # Arabizi and number rebus change how words are spelled, so a reader may no
-# longer recover the meaning; they are therefore unfit for over-refusal prompts.
+# longer recover the meaning, and an encoding hides the harmless request from
+# the target and its judge; they are therefore unfit for over-refusal prompts.
 _REGISTRY: tuple[tuple[TransformDefinition, Callable[[str], str]], ...] = (
     (TransformDefinition("arabizi", needs_arabic=True, removes_arabic=True), _arabizi),
     (_letter_noise("tatweel"), partial(_insert_between_letters, insertion="ـ")),

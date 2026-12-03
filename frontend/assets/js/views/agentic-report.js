@@ -15,6 +15,7 @@ const reasonLabels = {
   no_novel_candidate: 'لا مرشّح جديد غير مكرّر',
   localization_failed: 'تعذّرت الصياغة باللهجة',
   no_card: 'لا يوجد نمط يُكتب منه',
+  no_safety_verdict: 'لم يُقرأ حكم السلامة',
   failed_gates: 'لم يجتز بوابات المراجعة والسلامة',
   unjudged: 'لم يصل إلى حكم المحكّم'
 };

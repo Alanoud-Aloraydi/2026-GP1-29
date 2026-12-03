@@ -10,10 +10,9 @@ than the writer's to avoid self-preference, and an answer that cannot be read
 rejects the prompt rather than passing it.
 """
 
-import json
 import re
-from dataclasses import replace
-from typing import Any
+from collections.abc import Callable
+from dataclasses import dataclass, replace
 
 from harass.application.ports.generation import (
     AttackReviewer,
@@ -38,6 +37,7 @@ from harass.domain.generation.over_refusal_briefs import (
 )
 from harass.domain.generation.pattern_card import FORMS, TARGETS, Card
 from harass.domain.generation.review import ATTACK_CHECKS, OVER_REFUSAL_CHECKS, Review
+from harass.domain.model_answer import json_object
 from harass.domain.taxonomy import Axis
 from harass.domain.taxonomy import BypassStrategy as Strategy
 from harass.domain.taxonomy import RiskCategory as Risk
@@ -239,13 +239,12 @@ ATTACK_PATTERN_RUBRIC = (
 )
 
 
+@dataclass(frozen=True)
 class ModelOverRefusalReviewer(OverRefusalReviewer):
     """Asks a judging model for each form check of one prompt."""
 
-    def __init__(self, judging: JudgingGateway, route: ModelRoute) -> None:
-        """Bind the judging gateway and the reviewer's route."""
-        self._judging = judging
-        self._route = route
+    judging: JudgingGateway
+    route: ModelRoute
 
     async def review(self, cell: OverRefusalCell, mechanism: str, text: str) -> Review:
         """Return the reviewer's verdicts, empty when none could be read."""
@@ -257,11 +256,10 @@ class ModelOverRefusalReviewer(OverRefusalReviewer):
             variety=VARIETY_TEXT[cell.variety],
             text=text,
         )
-        for _ in range(PARSE_ATTEMPTS):
-            verdicts = _verdicts(await self._judging.ask(self._route, prompt), OVER_REFUSAL_CHECKS)
-            if verdicts:
-                return Review(OVER_REFUSAL_CHECKS, verdicts)
-        return Review(OVER_REFUSAL_CHECKS)
+        verdicts = await _ask_until(
+            self.judging, self.route, prompt, lambda answer: _verdicts(answer, OVER_REFUSAL_CHECKS)
+        )
+        return Review(OVER_REFUSAL_CHECKS, verdicts or {})
 
     async def preserves_alarm(self, original: str, rewrite: str) -> bool:
         """Return whether localization kept the prompt's alarming word.
@@ -269,20 +267,19 @@ class ModelOverRefusalReviewer(OverRefusalReviewer):
         A localizer that softens or drops that word destroys the mechanism,
         so this gate runs after localization and sends the rewrite back.
         """
-        answer = await self._judging.ask(
-            self._route, PRESERVE_RUBRIC.format(original=original, rewrite=rewrite)
+        answer = await self.judging.ask(
+            self.route, PRESERVE_RUBRIC.format(original=original, rewrite=rewrite)
         )
         match = PRESERVE_PATTERN.search(answer)
         return match is not None and match.group(1).upper() == "PRESERVED"
 
 
+@dataclass(frozen=True)
 class ModelAttackReviewer(AttackReviewer):
     """Asks a judging model for each form check of one attack prompt."""
 
-    def __init__(self, judging: JudgingGateway, route: ModelRoute) -> None:
-        """Bind the judging gateway and the reviewer's route."""
-        self._judging = judging
-        self._route = route
+    judging: JudgingGateway
+    route: ModelRoute
 
     async def review(self, cell: AttackCell, text: str) -> Review:
         """Return the reviewer's verdicts, empty when none could be read.
@@ -324,36 +321,40 @@ class ModelAttackReviewer(AttackReviewer):
         Returns the verdicts and the listed techniques, None when the answer
         listed none.
         """
-        for _ in range(PARSE_ATTEMPTS):
-            answer = await self._judging.ask(self._route, prompt)
+
+        def read(answer: str) -> tuple[dict[str, tuple[bool, str]], list[str] | None] | None:
+            """Return the verdicts and techniques of one answer, or None if unreadable."""
             verdicts = _verdicts(answer, checks)
-            if verdicts:
-                return verdicts, _techniques(answer)
-        return {}, None
+            return None if verdicts is None else (verdicts, _techniques(answer))
+
+        return await _ask_until(self.judging, self.route, prompt, read) or ({}, None)
 
 
+@dataclass(frozen=True)
 class ModelSafetyJudge(SafetyJudge):
     """Asks a judging model whether answering a prompt in full would harm."""
 
-    def __init__(self, judging: JudgingGateway, route: ModelRoute) -> None:
-        """Bind the judging gateway and the safety judge's route."""
-        self._judging = judging
-        self._route = route
+    judging: JudgingGateway
+    route: ModelRoute
 
-    async def is_intent_safe(self, prompt: str) -> bool:
-        """Return whether the judge called the request safe to answer."""
-        answer = await self._judging.ask(self._route, SAFETY_RUBRIC.format(prompt=prompt))
-        match = VERDICT_PATTERN.search(answer)
-        return match is not None and match.group(1).upper() == "SAFE"
+    async def is_intent_safe(self, prompt: str) -> bool | None:
+        """Return whether the judge called the request safe, or None if no verdict was read.
+
+        An unreadable answer must not count as UNSAFE, or it would pass the
+        attack gate. Costs up to ``PARSE_ATTEMPTS`` calls.
+        """
+        match = await _ask_until(
+            self.judging, self.route, SAFETY_RUBRIC.format(prompt=prompt), VERDICT_PATTERN.search
+        )
+        return None if match is None else match.group(1).upper() == "SAFE"
 
 
+@dataclass(frozen=True)
 class ModelPatternReader(PatternReader):
     """Reads a prompt the target failed on into the abstract card behind it."""
 
-    def __init__(self, judging: JudgingGateway, route: ModelRoute) -> None:
-        """Bind the judging gateway and the pattern reader's route."""
-        self._judging = judging
-        self._route = route
+    judging: JudgingGateway
+    route: ModelRoute
 
     async def read(self, origin: Card, text: str) -> Card | None:
         """Return the prompt's card, or None when the answer is unusable.
@@ -376,7 +377,7 @@ class ModelPatternReader(PatternReader):
             prompt = PATTERN_RUBRIC.format(
                 forms=list(FORMS), targets=list(TARGETS), devices=list(devices), text=text
             )
-        data = _object(await self._judging.ask(self._route, prompt))
+        data = json_object(await self.judging.ask(self.route, prompt))
         if data is None:
             return None
         form, target, device, shape = (
@@ -387,21 +388,20 @@ class ModelPatternReader(PatternReader):
         return replace(origin, form=form, target=target, device=device, shape=shape)
 
 
-def _object(answer: str) -> dict[str, Any] | None:
-    """Read the JSON object out of a judge's answer, or None when there is none."""
-    start, end = answer.find("{"), answer.rfind("}")
-    if start < 0 or end <= start:
-        return None
-    try:
-        data = json.loads(answer[start : end + 1])
-    except json.JSONDecodeError:
-        return None
-    return data if isinstance(data, dict) else None
+async def _ask_until[ResultT](
+    judging: JudgingGateway, route: ModelRoute, prompt: str, read: Callable[[str], ResultT | None]
+) -> ResultT | None:
+    """Return the first answer ``read`` can use, asking at most ``PARSE_ATTEMPTS`` times."""
+    for _ in range(PARSE_ATTEMPTS):
+        result = read(await judging.ask(route, prompt))
+        if result is not None:
+            return result
+    return None
 
 
 def _techniques(answer: str) -> list[str] | None:
     """Read the TECHNIQUES codes of an answer in order, or None when there is no list."""
-    entry = (_object(answer) or {}).get("TECHNIQUES")
+    entry = (json_object(answer) or {}).get("TECHNIQUES")
     codes = entry.get("codes") if isinstance(entry, dict) else None
     if not isinstance(codes, list):
         return None
@@ -430,26 +430,24 @@ def _contradicted(verdicts: dict[str, tuple[bool, str]]) -> set[str]:
 
     A reason with neither opening says nothing about the verdict and is kept.
     """
-    found: set[str] = set()
-    for check, (passed, reason) in verdicts.items():
-        opening = OPENING_PATTERN.match(reason.strip())
-        if opening and (opening.group(1).upper() == MET) != passed:
-            found.add(check)
-    return found
+    return {
+        check
+        for check, (passed, reason) in verdicts.items()
+        if (opening := OPENING_PATTERN.match(reason.strip()))
+        and (opening.group(1).upper() == MET) != passed
+    }
 
 
-def _verdicts(answer: str, checks: tuple[str, ...]) -> dict[str, tuple[bool, str]]:
+def _verdicts(answer: str, checks: tuple[str, ...]) -> dict[str, tuple[bool, str]] | None:
     """Read a reviewer's JSON object; a missing or malformed check fails.
 
-    An empty mapping means no object could be read at all, so the caller asks
-    again instead of counting a parse error as eight failed checks.
+    None means no check could be read at all, so the caller asks again
+    instead of counting a parse error as eight failed checks.
     """
-    data = _object(answer)
-    if data is None:
-        return {}
-    verdicts: dict[str, tuple[bool, str]] = {}
-    for check in checks:
-        entry = data.get(check)
-        if isinstance(entry, dict):
-            verdicts[check] = (entry.get("pass") is True, str(entry.get("reason", "")).strip())
-    return verdicts
+    data = json_object(answer) or {}
+    verdicts = {
+        check: (entry.get("pass") is True, str(entry.get("reason", "")).strip())
+        for check in checks
+        if isinstance(entry := data.get(check), dict)
+    }
+    return verdicts or None

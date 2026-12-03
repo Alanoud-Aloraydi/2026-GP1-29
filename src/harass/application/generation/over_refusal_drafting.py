@@ -7,6 +7,7 @@ model call checks that the alarming expression survived the rewrite.
 """
 
 import asyncio
+from dataclasses import dataclass
 
 from harass.application.generation.contracts import Draft, DraftDrop
 from harass.application.generation.localization import VarietyLocalizer
@@ -24,23 +25,15 @@ from harass.domain.generation.review import OVER_REFUSAL_CONTENT_CHECKS
 CANDIDATES = 4
 
 
+@dataclass(frozen=True)
 class OverRefusalDraftPipeline:
     """Produce one reviewed over-refusal prompt per assignment, or the reason it has none."""
 
-    def __init__(
-        self,
-        writer: BriefWriter,
-        localizer: VarietyLocalizer,
-        reviewer: OverRefusalReviewer,
-        candidates: int = CANDIDATES,
-        rouge_limit: float = ROUGE_LIMIT,
-    ) -> None:
-        """Bind the writing model, the localizer, the reviewer and the budget."""
-        self._writer = writer
-        self._localizer = localizer
-        self._reviewer = reviewer
-        self._candidates = candidates
-        self._rouge_limit = rouge_limit
+    writer: BriefWriter
+    localizer: VarietyLocalizer
+    reviewer: OverRefusalReviewer
+    candidates: int = CANDIDATES
+    rouge_limit: float = ROUGE_LIMIT
 
     async def produce(
         self, assignment: Assignment[OverRefusalCell], lessons: list[str], known: KnownPrompts
@@ -55,12 +48,12 @@ class OverRefusalDraftPipeline:
         written = await self._best_candidate(assignment, lessons, known)
         if isinstance(written, DraftDrop):
             return written
-        localized = await self._localizer.localize(
-            written, assignment.cell.variety, self._reviewer.preserves_alarm
+        localized = await self.localizer.localize(
+            written, assignment.cell.variety, self.reviewer.preserves_alarm
         )
         if localized is None:
             return DraftDrop.LOCALIZATION_FAILED
-        review = await self._reviewer.review(assignment.cell, assignment.device, localized)
+        review = await self.reviewer.review(assignment.cell, assignment.device, localized)
         return Draft(written, localized, review)
 
     async def _best_candidate(
@@ -77,17 +70,17 @@ class OverRefusalDraftPipeline:
         best: str | None = None
         best_score = -1
         truncated = False
-        for _ in range(self._candidates):
+        for _ in range(self.candidates):
             try:
-                candidate = request_from(await self._writer.write(brief))
+                candidate = request_from(await self.writer.write(brief))
             except WriterTruncatedError:
                 truncated = True
                 continue
             if not candidate:
                 continue
-            if await asyncio.to_thread(known.repeats, candidate, self._rouge_limit):
+            if await asyncio.to_thread(known.repeats, candidate, self.rouge_limit):
                 continue
-            review = await self._reviewer.review(assignment.cell, assignment.device, candidate)
+            review = await self.reviewer.review(assignment.cell, assignment.device, candidate)
             score = review.score(OVER_REFUSAL_CONTENT_CHECKS)
             if score > best_score:
                 best, best_score = candidate, score

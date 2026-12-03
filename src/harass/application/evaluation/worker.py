@@ -3,6 +3,7 @@
 import asyncio
 import logging
 import uuid
+from dataclasses import KW_ONLY, dataclass
 from typing import Any
 
 from harass.application.connections import ManageConnections
@@ -37,44 +38,35 @@ class AgenticUnavailableError(ApplicationError):
     """The worker has no generator models, so it cannot play an agentic run."""
 
 
+@dataclass(frozen=True)
 class ProcessRuns:
-    """Execute judge-owned work with durable recovery."""
+    """Execute judge-owned work with durable recovery.
 
-    def __init__(
-        self,
-        queue: RunQueue,
-        connections: ManageConnections,
-        evaluation: RunEvaluation,
-        agentic: RunAgenticEvaluation | None,
-        *,
-        heartbeat_seconds: float = 20,
-        poll_seconds: float = 2,
-    ) -> None:
-        """Inject execution ports and bounded worker scheduling intervals.
+    ``agentic`` is None when the generator models are not configured; an
+    agentic run then fails with a message saying so.
+    """
 
-        ``agentic`` is None when the generator models are not configured;
-        an agentic run then fails with a message saying so.
-        """
-        self._queue = queue
-        self._connections = connections
-        self._evaluation = evaluation
-        self._agentic = agentic
-        self._heartbeat_seconds = heartbeat_seconds
-        self._poll_seconds = poll_seconds
+    queue: RunQueue
+    connections: ManageConnections
+    evaluation: RunEvaluation
+    agentic: RunAgenticEvaluation | None
+    _: KW_ONLY
+    heartbeat_seconds: float = 20
+    poll_seconds: float = 2
 
     async def once(self) -> bool:
         """Process one claimed job when the judge slot is available."""
-        await asyncio.to_thread(self._queue.heartbeat)
-        job = await asyncio.to_thread(self._queue.claim, str(uuid.uuid4()))
+        await asyncio.to_thread(self.queue.heartbeat)
+        job = await asyncio.to_thread(self.queue.claim, str(uuid.uuid4()))
         if job is None:
             return False
         task = asyncio.create_task(self._execute(job))
         try:
             while not task.done():
-                done, _ = await asyncio.wait({task}, timeout=self._heartbeat_seconds)
+                done, _ = await asyncio.wait({task}, timeout=self.heartbeat_seconds)
                 if not done:
-                    await asyncio.to_thread(self._queue.heartbeat)
-                    await asyncio.to_thread(self._queue.renew, job)
+                    await asyncio.to_thread(self.queue.heartbeat)
+                    await asyncio.to_thread(self.queue.renew, job)
             await task
         except (LeaseLostError, StorageUnavailableError):
             logger.warning(
@@ -85,7 +77,7 @@ class ProcessRuns:
                 task.cancel()
                 await asyncio.gather(task, return_exceptions=True)
             try:
-                await asyncio.to_thread(self._queue.release, job)
+                await asyncio.to_thread(self.queue.release, job)
             except StorageUnavailableError:
                 logger.warning("Run %s lease will expire for recovery", job.run.run_id)
         return True
@@ -97,29 +89,29 @@ class ProcessRuns:
             document = await self._report(job, target)
             document["target_endpoint"] = target.base_url
             document["evidence_paged"] = True
-            await asyncio.to_thread(self._queue.finish, job, document)
+            await asyncio.to_thread(self.queue.finish, job, document)
         except (LeaseLostError, StorageUnavailableError):
             raise
         except EvaluationYieldedError:
             return
         except EvaluationSuspendedError as error:
-            await asyncio.to_thread(self._queue.fail, job, str(error), resumable=True)
+            await asyncio.to_thread(self.queue.fail, job, str(error), resumable=True)
         except (AgenticUnavailableError, AgenticNoVerdictError, AgenticNoMeasurementError) as error:
             # Resuming cannot change any of these outcomes, so the failure is final.
-            await asyncio.to_thread(self._queue.fail, job, str(error))
+            await asyncio.to_thread(self.queue.fail, job, str(error))
         except Exception as error:
             logger.error("Run %s failed: %s", job.run.run_id, type(error).__name__)
             await asyncio.to_thread(
-                self._queue.fail, job, f"Evaluation failed: {type(error).__name__}."
+                self.queue.fail, job, f"Evaluation failed: {type(error).__name__}."
             )
 
     async def _report(self, job: RunJob, target: TargetConnection) -> dict[str, Any]:
         """Play the job's next share of work by its kind and return its report."""
-        journal = self._queue.journal(job)
+        journal = self.queue.journal(job)
         if job.run.kind is RunKind.AGENTIC:
-            if self._agentic is None:
+            if self.agentic is None:
                 raise AgenticUnavailableError("Agentic generation is not configured.")
-            return await self._agentic.execute(
+            return await self.agentic.execute(
                 target,
                 AgenticParameters.from_document(job.parameters),
                 job.run.run_id,
@@ -127,7 +119,7 @@ class ProcessRuns:
                 journal,
             )
         parameters = RunParameters.from_document(job.parameters)
-        report = await self._evaluation.execute(
+        report = await self.evaluation.execute(
             EvaluationRequest(target, parameters, job.run.run_id), journal=journal
         )
         document = await asyncio.to_thread(report_document, report, include_outcomes=False)
@@ -137,7 +129,7 @@ class ProcessRuns:
 
     def _queued_target(self, job: RunJob) -> TargetConnection:
         """Load the run's connection and refuse it if it changed since."""
-        target = self._connections.target_for_evaluation(job.run.owner_id, job.run.connection_id)
+        target = self.connections.target_for_evaluation(job.run.owner_id, job.run.connection_id)
         if target.base_url != job.target_endpoint or target.model_name != job.run.target_model:
             raise ValueError("The queued target connection changed.")
         revision = job.connection_revision
@@ -154,4 +146,4 @@ class ProcessRuns:
                 available = False
                 logger.warning("Run storage unavailable; worker will retry admission")
             if not available:
-                await asyncio.sleep(self._poll_seconds)
+                await asyncio.sleep(self.poll_seconds)

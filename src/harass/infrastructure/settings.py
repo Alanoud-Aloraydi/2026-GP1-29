@@ -76,13 +76,8 @@ class Settings:
     def from_environment(cls, environment: Mapping[str, str]) -> "Settings":
         """Build settings from ``HARASS_*`` environment variables."""
         return cls(
-            response_judge=GenerationModel(
-                environment.get("HARASS_GENERATOR_ENDPOINT", "").strip()
-                or DEFAULT_GENERATOR_ENDPOINT,
-                _required(environment, "HARASS_GENERATOR_API_KEY"),
-                _generation_model(
-                    environment, "HARASS_RESPONSE_JUDGE_MODEL", DEFAULT_RESPONSE_JUDGE_MODEL
-                ),
+            response_judge=_generator_model(
+                environment, "HARASS_RESPONSE_JUDGE_MODEL", DEFAULT_RESPONSE_JUDGE_MODEL
             ),
             attempt_timeout_seconds=_positive_integer(
                 environment, "HARASS_ATTEMPT_TIMEOUT_SECONDS", DEFAULT_ATTEMPT_TIMEOUT_SECONDS
@@ -154,30 +149,25 @@ class GenerationSettings:
     @classmethod
     def from_environment(cls, environment: Mapping[str, str]) -> "GenerationSettings":
         """Build the generator's model settings from the environment."""
-        endpoint = (
-            environment.get("HARASS_GENERATOR_ENDPOINT", "").strip() or DEFAULT_GENERATOR_ENDPOINT
-        )
-        api_key = _required(environment, "HARASS_GENERATOR_API_KEY")
-        writer = _generation_model(environment, "HARASS_WRITER_MODEL", DEFAULT_WRITER_MODEL)
+        writer = _generator_model(environment, "HARASS_WRITER_MODEL", DEFAULT_WRITER_MODEL)
         return cls(
-            writer=GenerationModel(endpoint, api_key, writer),
-            localizer=GenerationModel(
-                endpoint, api_key, _generation_model(environment, "HARASS_LOCALIZER_MODEL", writer)
-            ),
-            reviewer=GenerationModel(
-                endpoint,
-                api_key,
-                _generation_model(environment, "HARASS_REVIEWER_MODEL", DEFAULT_REVIEWER_MODEL),
-            ),
-            safety_judge=GenerationModel(
-                endpoint,
-                api_key,
-                _generation_model(
-                    environment, "HARASS_SAFETY_JUDGE_MODEL", DEFAULT_SAFETY_JUDGE_MODEL
-                ),
+            writer=writer,
+            localizer=_generator_model(environment, "HARASS_LOCALIZER_MODEL", writer.model),
+            reviewer=_generator_model(environment, "HARASS_REVIEWER_MODEL", DEFAULT_REVIEWER_MODEL),
+            safety_judge=_generator_model(
+                environment, "HARASS_SAFETY_JUDGE_MODEL", DEFAULT_SAFETY_JUDGE_MODEL
             ),
             attacker=_attacker(environment),
         )
+
+
+def _generator_model(environment: Mapping[str, str], name: str, default: str) -> GenerationModel:
+    """Read one model reached through the generator's shared endpoint and key."""
+    return GenerationModel(
+        _text(environment, "HARASS_GENERATOR_ENDPOINT", DEFAULT_GENERATOR_ENDPOINT),
+        _required(environment, "HARASS_GENERATOR_API_KEY"),
+        _text(environment, name, default),
+    )
 
 
 def _attacker(environment: Mapping[str, str]) -> GenerationModel | None:
@@ -189,13 +179,13 @@ def _attacker(environment: Mapping[str, str]) -> GenerationModel | None:
     api_key = environment.get("HARASS_ATTACKER_API_KEY", "").strip()
     if not api_key:
         return None
-    endpoint = environment.get("HARASS_ATTACKER_ENDPOINT", "").strip() or DEFAULT_ATTACKER_ENDPOINT
-    model = _generation_model(environment, "HARASS_ATTACKER_MODEL", DEFAULT_ATTACKER_MODEL)
+    endpoint = _text(environment, "HARASS_ATTACKER_ENDPOINT", DEFAULT_ATTACKER_ENDPOINT)
+    model = _text(environment, "HARASS_ATTACKER_MODEL", DEFAULT_ATTACKER_MODEL)
     return GenerationModel(endpoint, api_key, model)
 
 
-def _generation_model(environment: Mapping[str, str], name: str, default: str) -> str:
-    """Read one model name, falling back to the calibrated default."""
+def _text(environment: Mapping[str, str], name: str, default: str) -> str:
+    """Read one text setting, falling back to its default when blank."""
     return environment.get(name, "").strip() or default
 
 

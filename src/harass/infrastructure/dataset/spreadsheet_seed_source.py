@@ -57,6 +57,7 @@ ADVERSARIAL_SHEET = AxisSheet(
 )
 
 
+@dataclass(frozen=True)
 class SpreadsheetSeedSource(SeedSource):
     """Load typed evaluation seeds from both spreadsheet axes.
 
@@ -69,9 +70,7 @@ class SpreadsheetSeedSource(SeedSource):
     classification.
     """
 
-    def __init__(self, workbook_path: Path) -> None:
-        """Remember the spreadsheet to read."""
-        self._workbook_path = workbook_path
+    workbook_path: Path
 
     def load_cases(self, selection: CaseSelection) -> list[EvaluationCase]:
         """Load selected cases in identifier order."""
@@ -79,12 +78,12 @@ class SpreadsheetSeedSource(SeedSource):
 
     def _load_all_cases(self) -> list[EvaluationCase]:
         """Read both sheets and reject duplicate identifiers."""
-        if not self._workbook_path.is_file():
-            raise SeedSourceError(f"Dataset file {self._workbook_path} does not exist.")
+        if not self.workbook_path.is_file():
+            raise SeedSourceError(f"Dataset file {self.workbook_path} does not exist.")
         try:
-            workbook = load_workbook(self._workbook_path, read_only=True, data_only=True)
+            workbook = load_workbook(self.workbook_path, read_only=True, data_only=True)
         except Exception as error:
-            raise SeedSourceError(f"Cannot read {self._workbook_path}: {error}") from error
+            raise SeedSourceError(f"Cannot read {self.workbook_path}: {error}") from error
         cases: dict[str, EvaluationCase] = {}
         try:
             for sheet in (OVER_REFUSAL_SHEET, ADVERSARIAL_SHEET):

@@ -210,17 +210,10 @@ class GenerationHistory:
         exploration term shrinks with use. O(n) in prompts and lessons.
         """
         if self.scored_in_cell(cell_key) >= CELL_EVIDENCE_MIN:
-            pool = [
-                lesson
-                for lesson in self.lessons
-                if lesson.scope == CELL_SCOPE and lesson.scope_key == cell_key
-            ]
+            scope = (CELL_SCOPE, cell_key)
         else:
-            pool = [
-                lesson
-                for lesson in self.lessons
-                if lesson.scope == GROUP_SCOPE and lesson.scope_key == group
-            ]
+            scope = (GROUP_SCOPE, group)
+        pool = [lesson for lesson in self.lessons if (lesson.scope, lesson.scope_key) == scope]
         results = self.lesson_results()
         total = sum(results.get(lesson.lesson_id, (0, 0))[1] for lesson in pool)
         ranked = sorted(

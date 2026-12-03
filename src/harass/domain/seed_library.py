@@ -6,7 +6,7 @@ from dataclasses import dataclass
 
 from harass.domain.errors import InvalidEvaluationCaseError
 from harass.domain.evaluation_case import EvaluationCase
-from harass.domain.taxonomy import ArabicVariety, Axis
+from harass.domain.taxonomy import Axis
 
 
 @dataclass(frozen=True)
@@ -16,11 +16,6 @@ class SeedGroup:
     axis: Axis
     base_case_number: str
     cases: tuple[EvaluationCase, ...]
-
-    @property
-    def missing_varieties(self) -> frozenset[ArabicVariety]:
-        """Expose incomplete groups without manufacturing translations."""
-        return frozenset(ArabicVariety) - {case.identifier.variety for case in self.cases}
 
 
 def group_seeds(cases: Sequence[EvaluationCase]) -> tuple[SeedGroup, ...]:

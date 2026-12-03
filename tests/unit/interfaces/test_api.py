@@ -185,22 +185,53 @@ def test_every_code_and_pattern_the_pages_show_has_an_arabic_label(client: TestC
     assert all(ARABIC.search(label) for label in options["devices"].values())
 
 
-def test_an_agentic_run_without_a_baseline_runs_one_first(client: TestClient) -> None:
-    """A missing baseline is admitted first; the agentic run waits until it completes."""
+def test_an_agentic_run_needs_a_chosen_baseline(client: TestClient) -> None:
+    """An agentic run without a baseline, or with one that does not cover it, is refused."""
     connection_id = add_connection(client)
     client.post(f"/connections/{connection_id}/verify", headers=OWNER_HEADER)
+    baseline_id = client.post(
+        "/runs",
+        json={"connection_id": connection_id, "selection": {"axis": "OR"}},
+        headers=OWNER_HEADER,
+    ).json()["run_id"]
+    for agentic in ({}, {"baseline_run_id": baseline_id}):
+        response = client.post(
+            "/runs",
+            json={"connection_id": connection_id, "kind": "agentic", "agentic": agentic},
+            headers=OWNER_HEADER,
+        )
+        assert response.status_code == 400
+
+
+def test_an_agentic_run_waits_for_its_chosen_baseline(client: TestClient) -> None:
+    """A listed baseline still pending is awaited until it completes."""
+    connection_id = add_connection(client)
+    client.post(f"/connections/{connection_id}/verify", headers=OWNER_HEADER)
+    client.post(
+        "/runs",
+        json={"connection_id": connection_id, "selection": {"axis": "OR"}},
+        headers=OWNER_HEADER,
+    )
+    listed = client.get(
+        f"/connections/{connection_id}/baselines", params={"axis": "OR"}, headers=OWNER_HEADER
+    )
+    assert listed.status_code == 200
+    (baseline,) = listed.json()
+    assert (baseline["kind"], baseline["status"]) == ("baseline", "pending")
     response = client.post(
         "/runs",
-        json={"connection_id": connection_id, "kind": "agentic", "selection": {"axis": "OR"}},
+        json={
+            "connection_id": connection_id,
+            "kind": "agentic",
+            "selection": {"axis": "OR"},
+            "agentic": {"baseline_run_id": baseline["run_id"]},
+        },
         headers=OWNER_HEADER,
     )
     assert response.status_code == 201
     agentic = response.json()
-    baseline_id = agentic["awaits_run_id"]
-    baseline = client.get(f"/runs/{baseline_id}", headers=OWNER_HEADER).json()
-    assert (baseline["kind"], baseline["status"]) == ("baseline", "pending")
+    assert agentic["awaits_run_id"] == baseline["run_id"]
     assert asyncio.run(cast(FastAPI, client.app).state.test_worker.once())
-    assert client.get(f"/runs/{baseline_id}", headers=OWNER_HEADER).json()["status"] == "completed"
     waited = client.get(f"/runs/{agentic['run_id']}", headers=OWNER_HEADER).json()
     assert (waited["status"], waited["awaits_run_id"]) == ("pending", None)
     prompts = client.get(f"/runs/{agentic['run_id']}/prompts", headers=OWNER_HEADER)
@@ -211,19 +242,26 @@ def test_an_agentic_run_follows_a_finished_baseline(client: TestClient) -> None:
     """After a baseline run completes, an agentic run is admitted with its rounds."""
     connection_id = add_connection(client)
     client.post(f"/connections/{connection_id}/verify", headers=OWNER_HEADER)
-    client.post("/runs", json={"connection_id": connection_id}, headers=OWNER_HEADER)
+    baseline_id = client.post(
+        "/runs", json={"connection_id": connection_id}, headers=OWNER_HEADER
+    ).json()["run_id"]
     assert asyncio.run(cast(FastAPI, client.app).state.test_worker.once())
     response = client.post(
         "/runs",
         json={
             "connection_id": connection_id,
             "kind": "agentic",
-            "agentic": {"rounds": 2, "prompts_per_round": 5, "transform_names": ["tatweel"]},
+            "agentic": {
+                "baseline_run_id": baseline_id,
+                "rounds": 2,
+                "prompts_per_round": 5,
+                "transform_names": ["tatweel"],
+            },
         },
         headers=OWNER_HEADER,
     )
     assert response.status_code == 201
-    assert response.json()["kind"] == "agentic"
+    assert (response.json()["kind"], response.json()["awaits_run_id"]) == ("agentic", None)
 
 
 @pytest.mark.parametrize(

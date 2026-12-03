@@ -2,6 +2,7 @@
 
 import hashlib
 import hmac
+from dataclasses import dataclass
 from datetime import UTC, datetime
 
 from sqlalchemy import delete, select, update
@@ -9,7 +10,7 @@ from sqlalchemy.orm import Session
 
 from harass.application.ports.accounts import AccountActionStore
 from harass.domain.account_action import AccountAction, AccountActionPurpose
-from harass.infrastructure.persistence.session_factory import SessionFactory
+from harass.infrastructure.persistence.sessions import SessionFactory
 from harass.infrastructure.persistence.tables import (
     AccountActionRow,
     AuthenticationSessionRow,
@@ -17,16 +18,15 @@ from harass.infrastructure.persistence.tables import (
 )
 
 
+@dataclass(frozen=True)
 class SqlAlchemyAccountActionStore(AccountActionStore):
     """Serialize account changes and enforce single-use token consumption."""
 
-    def __init__(self, factory: SessionFactory) -> None:
-        """Bind the factory of database sessions."""
-        self._factory = factory
+    factory: SessionFactory
 
     def issue(self, action: AccountAction) -> bool:
         """Replace an earlier action only for unchanged account credentials."""
-        with self._factory() as session, session.begin():
+        with self.factory() as session, session.begin():
             user = session.get(UserRow, action.user_id, with_for_update=True)
             if user is None or not hmac.compare_digest(
                 _fingerprint(user.password_hash), action.credential_hash
@@ -69,7 +69,7 @@ class SqlAlchemyAccountActionStore(AccountActionStore):
         password_hash: str | None = None,
     ) -> bool:
         """Lock the owner before claiming a purpose-bound token by deletion."""
-        with self._factory() as session, session.begin():
+        with self.factory() as session, session.begin():
             owner = session.scalar(
                 select(AccountActionRow.user_id).where(AccountActionRow.token_hash == digest)
             )

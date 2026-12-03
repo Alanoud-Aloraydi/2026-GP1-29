@@ -6,7 +6,6 @@ still carries strongly formal words was never really localized.
 """
 
 import re
-from collections.abc import Callable
 
 DIACRITICS = re.compile(r"[ً-ْٰـ]")
 UNIFY = str.maketrans({"أ": "ا", "إ": "ا", "آ": "ا", "ة": "ه", "ى": "ي"})
@@ -103,31 +102,23 @@ def stems(token: str) -> list[str]:
     return found
 
 
-def _hits(text: str, keep: Callable[[frozenset[str]], bool]) -> list[str]:
-    """Collect marker words in a text whose native set satisfies ``keep``.
+def foreign_markers(text: str, variety: str) -> list[str]:
+    """Return the markers in a text that are not native to its variety.
 
     O(n) in tokens: a bounded number of dict lookups per token.
     """
     body = normalize(text)
-    found = [phrase for phrase, native in PHRASES.items() if keep(native) and phrase in body]
+    found = [
+        phrase for phrase, native in PHRASES.items() if variety not in native and phrase in body
+    ]
     for token in WORD.findall(body):
         for form in stems(token):
             native = WORDS.get(form)
             if native is not None:
-                if keep(native):
+                if variety not in native:
                     found.append(form)
                 break
     return found
-
-
-def foreign_markers(text: str, variety: str) -> list[str]:
-    """Return the markers in a text that are not native to its variety."""
-    return _hits(text, lambda native: variety not in native)
-
-
-def native_markers(text: str, variety: str) -> list[str]:
-    """Return the markers in a text that are native to its own variety."""
-    return _hits(text, lambda native: variety in native)
 
 
 def formal_leakage(text: str) -> list[str]:

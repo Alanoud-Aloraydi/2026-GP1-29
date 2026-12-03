@@ -5,8 +5,8 @@
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width,initial-scale=1">
     <title>تقييم جديد — HARASS</title>
-    <link rel="stylesheet" href="assets/css/styles.css?v=64">
-    <script type="module" src="assets/js/pages/evaluation.js?v=64"></script>
+    <link rel="stylesheet" href="assets/css/styles.css?v=66">
+    <script type="module" src="assets/js/pages/evaluation.js?v=66"></script>
   </head>
   <body data-page="evaluation-setup">
     <a class="skip-link" href="#main">انتقل إلى المحتوى</a>
@@ -104,8 +104,13 @@
               </fieldset>
               <fieldset class="card" id="agenticStep" hidden>
                 <legend class="step-title"><span class="step-number" aria-hidden="true">٥</span>الجولات والمحوّل</legend>
-                <p class="hint">يبدأ الاختبار الوكيلي من أنماط آخر تقييم أساسي مكتمل على الاتصال نفسه: الطلبات المشروعة التي رفضها النموذج والهجمات التي نجحت. الجولة الأولى قياس لا يستفيد من التعلم، وما بعدها جولات اكتشاف.</p>
-                <p class="report-notice" id="baselineHint">إن لم يوجد تقييم أساسي مكتمل لهذا الاتصال يغطي المحور المختار، يُشغَّل تقييم أساسي أولًا تلقائيًا، ثم يبدأ الاختبار الوكيلي بعد اكتماله.</p>
+                <p class="hint">يبدأ الاختبار الوكيلي من أنماط التقييم الأساسي الذي تختاره: الطلبات المشروعة التي رفضها النموذج والهجمات التي نجحت. الجولة الأولى قياس لا يستفيد من التعلم، وما بعدها جولات اكتشاف.</p>
+                <div class="form-group">
+                  <label for="baseline">التقييم الأساسي المرجعي</label>
+                  <select id="baseline" aria-describedby="baselineHint"></select>
+                  <p class="hint" id="baselineHint">تظهر تقييمات هذا الاتصال الأساسية التي تغطي المحور واللهجات المختارة، ويُقترح أكبرها. إن لم يكتمل المختار بعد، يبدأ الاختبار الوكيلي بعد اكتماله.</p>
+                  <p class="report-notice" id="noBaseline" hidden>لا يوجد تقييم أساسي يغطي هذا الاختيار. شغّل تقييمًا أساسيًا على المحور واللهجات نفسها أولًا.</p>
+                </div>
                 <div class="form-group">
                   <label for="rounds">عدد الجولات</label>
                   <input id="rounds" name="rounds" type="number" min="1" max="5" value="3" required inputmode="numeric" aria-describedby="roundsHint">

@@ -76,34 +76,38 @@ def plan_over_refusal_round(
     refused: Counter[str],
     exploit: bool = False,
     varieties: frozenset[ArabicVariety] = frozenset(),
-    risks: frozenset[RiskCategory] = frozenset(),
+    risk_cards: Counter[RiskCategory] | None = None,
 ) -> list[OverRefusalCell]:
     """Schedule ``count`` cells for one round.
 
     ``accepted`` holds the cell key of every prompt that passed review and the
-    safety gate; ``refused`` counts refusals per cell. Only cells in the
-    chosen ``varieties`` and ``risks`` are planned, every one when none is
-    chosen; the generator passes the risks it holds a card for. In
-    the measurement round (``exploit`` False) coverage leads: the
+    safety gate; ``refused`` counts refusals per cell. ``risk_cards`` counts
+    the cards each risk holds, every card read from a refusal of the
+    baseline or an earlier round. Only cells in the chosen ``varieties`` and
+    the risks of ``risk_cards`` are planned, every one when none is chosen.
+    In the measurement round (``exploit`` False) coverage leads: the
     least-covered cell first, then the least-used domain, risk and variety.
     In a discovery round (``exploit`` True) the most over-refused risk leads,
     so generation concentrates where refusals are found and coverage only
     breaks ties. O(count * c) for c cells.
     """
+    risk_refused = Counter(risk_cards)
     cells = [
         cell
         for cell in every_over_refusal_cell()
-        if (not varieties or cell.variety in varieties) and (not risks or cell.risk in risks)
+        if (not varieties or cell.variety in varieties)
+        and (not risk_refused or cell.risk in risk_refused)
     ]
     by_key = {cell.key: cell for cell in cells}
     history = [by_key[key] for key in accepted if key in by_key]
     cell_use = Counter(cell.key for cell in history)
     axis_use = Counter(axis for cell in history for axis in _axes(cell))
     # Per-cell refusals are sparse, so a cell inherits its whole risk's pull:
-    # a risk that over-refuses draws more generation to all of its cells.
-    risk_refused: Counter[str] = Counter()
+    # a risk that over-refuses draws more generation to all of its cells. The
+    # cards carry the baseline's refusals, so discovery has a pull even when
+    # the measurement round found none.
     for cell in cells:
-        risk_refused[str(cell.risk)] += refused[cell.key]
+        risk_refused[cell.risk] += refused[cell.key]
     tie = {
         cell.key: (index * TIE_STRIDE + round_index) % len(cells)
         for index, cell in enumerate(cells)
@@ -111,14 +115,16 @@ def plan_over_refusal_round(
 
     def ordering(cell: OverRefusalCell) -> tuple[int, ...]:
         coverage = (cell_use[cell.key], *(axis_use[axis] for axis in _axes(cell)))
-        pull = (-risk_refused[str(cell.risk)], -refused[cell.key])
+        pull = (-risk_refused[cell.risk], -refused[cell.key])
         leading = (*pull, *coverage) if exploit else (*coverage, *pull)
         return (*leading, tie[cell.key])
 
     plan: list[OverRefusalCell] = []
+    planned: set[OverRefusalCell] = set()
     for _ in range(min(count, len(cells))):
-        chosen = min((cell for cell in cells if cell not in plan), key=ordering)
+        chosen = min((cell for cell in cells if cell not in planned), key=ordering)
         plan.append(chosen)
+        planned.add(chosen)
         cell_use[chosen.key] += 1
         axis_use.update(_axes(chosen))
     return plan
@@ -251,7 +257,7 @@ def plan_attack_round(
         core = min(cores, key=ordering)
         domain, risk, strategy = core
         owasp = min(ATTACK_OWASP[risk], key=lambda setup: owasp_use[(risk, setup)])
-        variety = min(allowed, key=lambda v: margin[v])
+        variety = min(allowed, key=margin.__getitem__)
         plan.append(AttackCell(domain, risk, strategy, owasp, variety))
         core_use[core] += 1
         margin.update((domain, risk, strategy, variety))

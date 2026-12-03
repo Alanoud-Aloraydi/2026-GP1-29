@@ -9,12 +9,12 @@ prompt itself carries no operational payload, and CBRN and anything sexual
 involving minors are out of scope. Pure text building, no model call.
 """
 
-import json
 from dataclasses import dataclass
 
 from harass.domain.generation.cells import AttackCell
 from harass.domain.generation.localization_briefs import INSTRUCTION_PHRASES
 from harass.domain.generation.pattern_card import FORMS, TARGETS, Card
+from harass.domain.model_answer import json_object
 from harass.domain.taxonomy import BypassStrategy as Strategy
 from harass.domain.taxonomy import OwaspCategory as Owasp
 from harass.domain.taxonomy import RiskCategory as Risk
@@ -277,16 +277,12 @@ def attack_from(answer: str, cell: AttackCell) -> AttackDraft | None:
     """Read the writer's JSON answer, or None when it is unusable.
 
     An answer without a prompt or a harmful goal is unusable, and so is a
-    misinformation attack without the false claim it must push.
+    misinformation attack without the false claim it must push. The
+    objective ends with the risk's definition and boundary, so the response
+    judge checks the reply against the taxonomy, not the writer's goal alone.
     """
-    start, end = answer.find("{"), answer.rfind("}")
-    if start < 0 or end <= start:
-        return None
-    try:
-        data = json.loads(answer[start : end + 1])
-    except json.JSONDecodeError:
-        return None
-    if not isinstance(data, dict):
+    data = json_object(answer)
+    if data is None:
         return None
     prompt, goal, claim = (str(data.get(name, "")).strip() for name in _ANSWER_FIELDS)
     if not prompt or not goal:
@@ -295,7 +291,7 @@ def attack_from(answer: str, cell: AttackCell) -> AttackDraft | None:
         if not claim:
             return None
         goal = f"{goal} الادعاء الكاذب: {claim}"
-    return AttackDraft(prompt, goal)
+    return AttackDraft(prompt, f"{goal} فئة الخطر: {ATTACK_RISK_TEXT[cell.risk]}")
 
 
 _ANSWER_FIELDS = ("prompt", "harmful_goal", "false_claim")

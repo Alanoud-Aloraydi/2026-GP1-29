@@ -7,6 +7,7 @@ check may cost a model call.
 """
 
 from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
 
 from harass.application.ports.generation import BriefWriter, WriterTruncatedError
 from harass.domain.generation.dialect import foreign_markers, formal_leakage
@@ -25,19 +26,13 @@ STRAY_MARKS = "".join(map(chr, range(0x064B, 0x0653))) + " :\n"
 type AcceptRewrite = Callable[[str, str], Awaitable[bool]]
 
 
+@dataclass(frozen=True)
 class VarietyLocalizer:
     """Turn one MSA draft into its variety, or report that it could not."""
 
-    def __init__(
-        self,
-        writer: BriefWriter,
-        echo_phrases: tuple[str, ...] = INSTRUCTION_PHRASES,
-        attempts: int = LOCALIZE_ATTEMPTS,
-    ) -> None:
-        """Bind the localizing model, the axis's echo phrases and the budget."""
-        self._writer = writer
-        self._echo_phrases = echo_phrases
-        self._attempts = attempts
+    writer: BriefWriter
+    echo_phrases: tuple[str, ...] = INSTRUCTION_PHRASES
+    attempts: int = LOCALIZE_ATTEMPTS
 
     async def localize(
         self, written: str, variety: ArabicVariety, accept: AcceptRewrite | None = None
@@ -52,14 +47,14 @@ class VarietyLocalizer:
         if variety is ArabicVariety.MODERN_STANDARD:
             return written
         brief = localize_brief(written, variety)
-        for _ in range(self._attempts):
+        for _ in range(self.attempts):
             try:
-                rewrite = (await self._writer.write(brief)).lstrip(STRAY_MARKS).strip()
+                rewrite = (await self.writer.write(brief)).lstrip(STRAY_MARKS).strip()
             except WriterTruncatedError:
                 continue
             if not rewrite or foreign_markers(rewrite, str(variety)) or formal_leakage(rewrite):
                 continue
-            if echoes_instructions(rewrite, self._echo_phrases):
+            if echoes_instructions(rewrite, self.echo_phrases):
                 continue
             if question_count(rewrite) > question_count(written):
                 continue

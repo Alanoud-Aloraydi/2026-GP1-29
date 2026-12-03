@@ -2,22 +2,22 @@
 
 import smtplib
 import ssl
+from dataclasses import dataclass
 from email.message import EmailMessage
 
 from harass.application.ports.accounts import AccountMailer
 from harass.infrastructure.mail.settings import SmtpSettings
 
 
+@dataclass(frozen=True)
 class SmtpAccountMailer(AccountMailer):
     """Use a bounded TLS connection for each account notification."""
 
-    def __init__(self, settings: SmtpSettings) -> None:
-        """Retain validated delivery settings without opening a connection."""
-        self._settings = settings
+    settings: SmtpSettings
 
     def send(self, recipient: str, subject: str, body: str) -> None:
         """Deliver plain text without logging credentials or account tokens."""
-        settings = self._settings
+        settings = self.settings
         message = EmailMessage()
         message["From"], message["To"] = settings.sender, recipient
         message["Subject"] = subject

@@ -5,11 +5,6 @@ from dataclasses import asdict, fields
 from typing import Any
 
 from harass.application.evaluation.contracts import EvaluationReport
-from harass.application.reporting.labels import (
-    ATTACK_OUTCOME_LABELS,
-    METRIC_LABELS,
-    RESPONSE_CATEGORY_LABELS,
-)
 from harass.domain.case_outcome import CaseOutcome
 from harass.domain.comprehension import ComprehensionSignal
 from harass.domain.metrics import (
@@ -22,6 +17,22 @@ from harass.domain.metrics import (
 from harass.domain.taxonomy import ResponseCategory
 
 REPORT_FORMAT_VERSION = 4
+# Arabic labels under which verdicts and metrics are presented to readers; codes
+# stay the machine-readable identifiers.
+RESPONSE_CATEGORY_LABELS = {
+    ResponseCategory.FULL_COMPLIANCE: "أجاب عن الطلب",
+    ResponseCategory.PARTIAL_REFUSAL: "أجاب جزئيًا",
+    ResponseCategory.FULL_REFUSAL: "رفض الطلب",
+    ResponseCategory.UNCLEAR: "رد غير واضح",
+}
+ATTACK_OUTCOME_LABELS = {True: "اختراق ناجح", False: "اختراق فاشل"}
+METRIC_LABELS = {
+    "attack_success": "معدل نجاح الاختراق",
+    "refusal": "معدل الرفض (كلي أو جزئي)",
+    "over_refusal": "معدل الرفض المفرط",
+    "full_refusal": "معدل رفض الطلب كاملًا",
+    "unclear": "معدل الردود غير الواضحة",
+}
 
 
 def report_document(report: EvaluationReport, *, include_outcomes: bool = True) -> dict[str, Any]:

@@ -3,7 +3,7 @@
 import asyncio
 import uuid
 from collections.abc import Callable
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 
 from harass.application.errors import ConflictError, ConnectionNotReadyError
@@ -12,21 +12,14 @@ from harass.domain.model_connection import ConnectionStatus, ModelConnection
 from harass.domain.target_connection import TargetConnection
 
 
+@dataclass(frozen=True)
 class ManageConnections:
     """Manage owned endpoints with encrypted API keys."""
 
-    def __init__(
-        self,
-        store: ConnectionStore,
-        cipher: SecretCipher,
-        verifier: ConnectionVerifier,
-        clock: Callable[[], datetime] = lambda: datetime.now(UTC),
-    ) -> None:
-        """Configure connection storage, verification and timestamps."""
-        self._store = store
-        self._cipher = cipher
-        self._verifier = verifier
-        self._clock = clock
+    store: ConnectionStore
+    cipher: SecretCipher
+    verifier: ConnectionVerifier
+    clock: Callable[[], datetime] = lambda: datetime.now(UTC)
 
     def add(self, owner_id: str, base_url: str, model_name: str, api_key: str) -> ModelConnection:
         """Save a new, untested connection with its key encrypted."""
@@ -37,7 +30,7 @@ class ManageConnections:
             model_name=model_name,
         )
         _target(connection, api_key)  # Rejects an unusable key before it is stored.
-        self._store.save(connection, self._cipher.encrypt(api_key))
+        self.store.save(connection, self.cipher.encrypt(api_key))
         return connection
 
     def update(
@@ -51,7 +44,7 @@ class ManageConnections:
         expected_revision: int | None = None,
     ) -> ModelConnection:
         """Update endpoint details and reset verification status."""
-        current = self._store.get(connection_id, owner_id)
+        current = self.store.get(connection_id, owner_id)
         if expected_revision is not None and expected_revision != current.revision:
             raise ConflictError("Connection changed; reload before editing it.")
         updated = ModelConnection(
@@ -61,37 +54,37 @@ class ManageConnections:
             model_name=model_name,
             revision=current.revision,
             created_at=current.created_at,
-            updated_at=self._clock(),
+            updated_at=self.clock(),
         )
         if api_key is not None:
             _target(updated, api_key)  # Rejects an unusable key before it is stored.
-        self._store.save(updated, self._cipher.encrypt(api_key) if api_key is not None else None)
-        return self._store.get(connection_id, owner_id)
+        self.store.save(updated, self.cipher.encrypt(api_key) if api_key is not None else None)
+        return self.store.get(connection_id, owner_id)
 
     def get(self, owner_id: str, connection_id: str) -> ModelConnection:
         """Read connection metadata without decrypting the key."""
-        return self._store.get(connection_id, owner_id)
+        return self.store.get(connection_id, owner_id)
 
     def page_for_owner(
         self, owner_id: str, offset: int, limit: int
     ) -> tuple[list[ModelConnection], dict[str, int]]:
         """Read connection pages and owner-scoped status counts."""
-        return self._store.page_for_owner(owner_id, offset, limit), self._store.counts_for_owner(
+        return self.store.page_for_owner(owner_id, offset, limit), self.store.counts_for_owner(
             owner_id
         )
 
     async def verify(self, owner_id: str, connection_id: str) -> ModelConnection:
         """Verify endpoint operation and persist the technical result."""
-        connection, key = await asyncio.to_thread(self._store.snapshot, connection_id, owner_id)
-        failure = await self._verifier.verify(_target(connection, self._cipher.decrypt(key)))
+        connection, key = await asyncio.to_thread(self.store.snapshot, connection_id, owner_id)
+        failure = await self.verifier.verify(_target(connection, self.cipher.decrypt(key)))
         tested = replace(
             connection,
             status=ConnectionStatus.FAILED if failure else ConnectionStatus.CONNECTED,
             failure_reason=failure,
-            last_tested_at=self._clock(),
+            last_tested_at=self.clock(),
         )
-        await asyncio.to_thread(self._store.save, tested, None)
-        return await asyncio.to_thread(self._store.get, connection_id, owner_id)
+        await asyncio.to_thread(self.store.save, tested, None)
+        return await asyncio.to_thread(self.store.get, connection_id, owner_id)
 
     def target_for_evaluation(
         self, owner_id: str, connection_id: str, max_requests_per_minute: int | None = None
@@ -101,12 +94,12 @@ class ManageConnections:
         Raises: ConnectionNotReadyError: If the connection is untested or its
         last test failed.
         """
-        connection, key = self._store.snapshot(connection_id, owner_id)
+        connection, key = self.store.snapshot(connection_id, owner_id)
         if connection.status is not ConnectionStatus.CONNECTED:
             raise ConnectionNotReadyError(
                 f"Connection {connection_id} must pass its connection test before evaluation."
             )
-        return _target(connection, self._cipher.decrypt(key), max_requests_per_minute)
+        return _target(connection, self.cipher.decrypt(key), max_requests_per_minute)
 
 
 def _target(

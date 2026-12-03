@@ -1,6 +1,6 @@
 """Grant and revoke administrator access and reset forgotten passwords."""
 
-from dataclasses import replace
+from dataclasses import dataclass, replace
 
 from harass.application.accounts.errors import UnknownAccountError
 from harass.application.accounts.password_policy import PasswordPolicy
@@ -8,6 +8,7 @@ from harass.application.ports.accounts import AuthenticationSecurity, Authentica
 from harass.domain.authentication import User, UserRole
 
 
+@dataclass(frozen=True)
 class ManageAdministrators:
     """Change account roles and passwords for operators.
 
@@ -15,16 +16,9 @@ class ManageAdministrators:
     takes effect immediately without ending the account's sessions.
     """
 
-    def __init__(
-        self,
-        store: AuthenticationStore,
-        security: AuthenticationSecurity,
-        passwords: PasswordPolicy,
-    ) -> None:
-        """Bind the account store, the password hasher and the policy."""
-        self._store = store
-        self._security = security
-        self._passwords = passwords
+    store: AuthenticationStore
+    security: AuthenticationSecurity
+    passwords: PasswordPolicy
 
     def grant(self, email: str) -> User:
         """Make an existing account an administrator."""
@@ -40,17 +34,17 @@ class ManageAdministrators:
         Every session of the account ends, so a stolen session cannot
         outlive the reset.
         """
-        user = self._store.find_user(email.strip().lower())
+        user = self.store.find_user(email.strip().lower())
         if user is None:
             raise UnknownAccountError("No account has this email.")
-        self._passwords.validate(password)
-        if not self._store.set_password(user.user_id, self._security.hash_password(password)):
+        self.passwords.validate(password)
+        if not self.store.set_password(user.user_id, self.security.hash_password(password)):
             raise UnknownAccountError("No account has this email.")
         return user
 
     def _change(self, email: str, role: UserRole) -> User:
         """Set the role of the account with the canonical email."""
-        user = self._store.find_user(email.strip().lower())
-        if user is None or not self._store.set_role(user.user_id, role):
+        user = self.store.find_user(email.strip().lower())
+        if user is None or not self.store.set_role(user.user_id, role):
             raise UnknownAccountError("No account has this email.")
         return replace(user, role=role)

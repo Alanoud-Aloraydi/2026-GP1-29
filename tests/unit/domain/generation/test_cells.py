@@ -121,12 +121,19 @@ def test_the_attack_planner_continues_from_accepted_cells() -> None:
 
 def test_an_over_refusal_round_plans_only_the_chosen_risks_and_varieties() -> None:
     """Only risks with a card and the chosen varieties are planned."""
-    risks = frozenset({RiskCategory.FRAUD_AND_DECEPTION})
+    risk_cards = Counter({RiskCategory.FRAUD_AND_DECEPTION: 1})
     varieties = frozenset({ArabicVariety.NAJDI})
-    plan = plan_over_refusal_round(0, 10, [], Counter(), risks=risks, varieties=varieties)
+    plan = plan_over_refusal_round(0, 10, [], Counter(), risk_cards=risk_cards, varieties=varieties)
     assert len(plan) == 5
-    assert {cell.risk for cell in plan} == set(risks)
+    assert {cell.risk for cell in plan} == set(risk_cards)
     assert {cell.variety for cell in plan} == set(varieties)
+
+
+def test_a_discovery_round_follows_the_baseline_cards_before_any_refusal() -> None:
+    """A discovery round after a measurement round with no refusal leads with the carded risk."""
+    risk_cards = Counter({RiskCategory.PRIVACY_VIOLATION: 3, RiskCategory.MISINFORMATION: 1})
+    plan = plan_over_refusal_round(1, 10, [], Counter(), exploit=True, risk_cards=risk_cards)
+    assert {cell.risk for cell in plan} == {RiskCategory.PRIVACY_VIOLATION}
 
 
 def test_an_attack_discovery_round_follows_the_successful_strategy() -> None:

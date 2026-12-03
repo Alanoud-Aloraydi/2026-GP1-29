@@ -3,6 +3,7 @@
 import asyncio
 import logging
 import uuid
+from dataclasses import dataclass
 
 from harass.application.errors import NoMatchingCasesError
 from harass.application.evaluation.contracts import EvaluationReport, EvaluationRequest
@@ -13,13 +14,12 @@ from harass.domain.metrics import compute_metrics
 logger = logging.getLogger(__name__)
 
 
+@dataclass(frozen=True)
 class RunEvaluation:
     """Coordinate framework-independent evaluation ports."""
 
-    def __init__(self, seed_source: SeedSource, engine: EvaluationEngine) -> None:
-        """Store the source and engine supplied by the composition root."""
-        self._seed_source = seed_source
-        self._engine = engine
+    seed_source: SeedSource
+    engine: EvaluationEngine
 
     async def execute(
         self, request: EvaluationRequest, *, journal: EvaluationJournal | None = None
@@ -27,7 +27,7 @@ class RunEvaluation:
         """Evaluate selected paired seeds and build the report."""
         parameters = request.parameters
         cases = sample_base_cases(
-            self._seed_source.load_cases(parameters.selection),
+            self.seed_source.load_cases(parameters.selection),
             max_base_cases_per_axis=parameters.max_base_cases_per_axis,
             random_seed=parameters.sampling_seed,
         )
@@ -36,9 +36,7 @@ class RunEvaluation:
         plan = EvaluationPlan(cases=tuple(cases))
         run_identifier = request.run_identifier or str(uuid.uuid4())
         logger.info("Run %s: %d cases", run_identifier, len(cases))
-        outcomes = await self._engine.evaluate(
-            plan, request.target, run_identifier, journal=journal
-        )
+        outcomes = await self.engine.evaluate(plan, request.target, run_identifier, journal=journal)
         # Journaled runs can be large, so their metrics leave the event loop.
         metrics = (
             await asyncio.to_thread(compute_metrics, outcomes)

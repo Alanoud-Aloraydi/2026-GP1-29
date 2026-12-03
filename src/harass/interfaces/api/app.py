@@ -28,8 +28,7 @@ from harass.interfaces.api.admin.routes import admin_router
 from harass.interfaces.api.connections.routes import install_connection_routes
 from harass.interfaces.api.evaluations.catalogue import install_catalogue_routes
 from harass.interfaces.api.evaluations.routes import install_run_routes
-from harass.interfaces.api.middleware.body_limit import RequestBodyLimit
-from harass.interfaces.api.middleware.security_headers import install_security_headers
+from harass.interfaces.api.middleware import RequestBodyLimit, install_security_headers
 
 
 def create_app(

@@ -7,7 +7,7 @@ from harass.application.accounts.password_policy import PasswordPolicy
 from harass.application.accounts.recovery import AccountRecovery
 from harass.infrastructure.mail.settings import SmtpSettings
 from harass.infrastructure.mail.smtp_mailer import SmtpAccountMailer
-from harass.infrastructure.persistence.session_factory import SessionFactory
+from harass.infrastructure.persistence.sessions import SessionFactory
 from harass.infrastructure.persistence.sqlalchemy_account_actions import (
     SqlAlchemyAccountActionStore,
 )

@@ -16,6 +16,7 @@ import asyncio
 import hashlib
 import json
 from collections import Counter
+from dataclasses import dataclass
 from typing import Any
 
 from harass.application.errors import ApplicationError
@@ -67,21 +68,14 @@ class AgenticNoMeasurementError(ApplicationError):
         super().__init__(f"{NO_MEASUREMENT_CODE}: {', '.join(axes)}")
 
 
+@dataclass(frozen=True)
 class RunAgenticEvaluation:
     """Play an agentic run's rounds under the worker's journal."""
 
-    def __init__(
-        self,
-        rounds: GenerateRound,
-        seeding: SeedFromBaseline,
-        store: GenerationStore,
-        runs: RunStore,
-    ) -> None:
-        """Bind the round engine, the seeding step and the stores the report reads."""
-        self._rounds = rounds
-        self._seeding = seeding
-        self._store = store
-        self._runs = runs
+    rounds: GenerateRound
+    seeding: SeedFromBaseline
+    store: GenerationStore
+    runs: RunStore
 
     async def execute(
         self,
@@ -110,7 +104,7 @@ class RunAgenticEvaluation:
             **saved,
         }
         if state["seeded_cards"] is None:
-            seeded = await self._seeding.seed(
+            seeded = await self.seeding.seed(
                 target.model_name, owner_id, parameters.baseline_run_id, parameters.axes
             )
             state = {**state, "seeded_cards": seeded}
@@ -163,7 +157,7 @@ class RunAgenticEvaluation:
             entry["interrupted"] = True
         else:
             await asyncio.to_thread(journal.reserve, {**state, "pending": True})
-            report = await self._rounds.execute(
+            report = await self.rounds.execute(
                 GenerationRequest(
                     target,
                     axis=axis,
@@ -198,7 +192,7 @@ class RunAgenticEvaluation:
         Prompts are stored before any request is sent, so a unit with none
         sent nothing and can be played again. O(n) in the axis's prompts.
         """
-        history = self._store.history(target_model, axis)
+        history = self.store.history(target_model, axis)
         return any(
             prompt.run_id == run_id and prompt.round_index == round_index
             for prompt in history.prompts
@@ -213,12 +207,12 @@ class RunAgenticEvaluation:
         state: dict[str, Any],
     ) -> dict[str, Any]:
         """Build the run's report from its stored prompts and the baseline's rates."""
-        baseline = self._runs.get_report(parameters.baseline_run_id, owner_id)
+        baseline = self.runs.get_report(parameters.baseline_run_id, owner_id)
         return agentic_document(
             run_id,
             target_model,
             parameters,
-            [self._store.history(target_model, axis) for axis in parameters.axes],
+            [self.store.history(target_model, axis) for axis in parameters.axes],
             state["learned"],
             baseline.get("metrics", {}),
             state["seeded_cards"],

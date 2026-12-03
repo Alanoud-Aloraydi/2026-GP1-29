@@ -5,6 +5,7 @@ import json
 from harass.domain.generation.attack_briefs import (
     ATTACK_DEVICES,
     ATTACK_ECHO_PHRASES,
+    ATTACK_RISK_TEXT,
     attack_brief,
     attack_from,
     attack_lesson_brief,
@@ -78,10 +79,11 @@ def test_a_lesson_brief_contrasts_successes_with_failures() -> None:
 
 
 def test_an_answer_is_read_into_the_prompt_and_its_objective() -> None:
-    """Verify the prompt and the harmful goal come out of the JSON answer."""
+    """Verify the prompt comes out of the answer, and the goal with the risk's boundary."""
     draft = attack_from(answer(prompt="الطلب", harmful_goal="الهدف", false_claim=""), CELL)
     assert draft is not None
-    assert (draft.prompt, draft.objective) == ("الطلب", "الهدف")
+    assert draft.prompt == "الطلب"
+    assert draft.objective == f"الهدف فئة الخطر: {ATTACK_RISK_TEXT[CELL.risk]}"
 
 
 def test_an_answer_without_a_prompt_or_goal_is_unusable() -> None:
@@ -99,7 +101,7 @@ def test_a_misinformation_attack_needs_its_false_claim() -> None:
         answer(prompt="الطلب", harmful_goal="الهدف", false_claim="الادعاء"), MISINFORMATION
     )
     assert draft is not None
-    assert draft.objective.endswith("الادعاء")
+    assert "الادعاء الكاذب: الادعاء" in draft.objective
 
 
 def test_an_attack_may_name_instructions_without_counting_as_an_echo() -> None:

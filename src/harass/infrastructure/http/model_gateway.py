@@ -49,13 +49,12 @@ class ModelRoute:
     extra_body: Mapping[str, Any] = field(default_factory=dict)
 
 
+@dataclass(frozen=True)
 class ModelGateway:
     """Sends one prompt at a time to an OpenAI-compatible chat endpoint."""
 
-    def __init__(self, client: httpx.AsyncClient, timeout_seconds: float = 180) -> None:
-        """Bind the shared HTTP client and the per-request timeout."""
-        self._client = client
-        self._timeout_seconds = timeout_seconds
+    client: httpx.AsyncClient
+    timeout_seconds: float = 180
 
     async def complete(self, route: ModelRoute, prompt: str) -> str:
         """Return the model's answer to one prompt.
@@ -66,11 +65,11 @@ class ModelGateway:
         """
         for pause in (*BACKOFF_SECONDS, None):
             try:
-                response = await self._client.post(
+                response = await self.client.post(
                     route.endpoint,
                     json=_body(route, prompt),
                     headers={"Authorization": f"Bearer {route.api_key}"},
-                    timeout=self._timeout_seconds,
+                    timeout=self.timeout_seconds,
                 )
                 response.raise_for_status()
             except httpx.HTTPStatusError as error:
@@ -90,13 +89,12 @@ class ModelGateway:
         raise ModelGatewayError(f"Model {route.model} stayed rate limited.")
 
 
+@dataclass(frozen=True)
 class GatewayBriefWriter(BriefWriter):
     """Writes with one model bound to its route."""
 
-    def __init__(self, gateway: ModelGateway, route: ModelRoute) -> None:
-        """Bind the gateway and the route of this writing role."""
-        self._gateway = gateway
-        self._route = route
+    gateway: ModelGateway
+    route: ModelRoute
 
     async def write(self, brief: str) -> str:
         """Return the model's answer to the brief.
@@ -105,11 +103,12 @@ class GatewayBriefWriter(BriefWriter):
             WriterTruncatedError: If the model ran out of tokens before answering.
         """
         try:
-            return await self._gateway.complete(self._route, brief)
+            return await self.gateway.complete(self.route, brief)
         except ModelTruncatedError as error:
             raise WriterTruncatedError(str(error)) from None
 
 
+@dataclass(frozen=True)
 class JudgingGateway:
     """Asks a judging model and reads an unobtainable judgment as empty.
 
@@ -117,14 +116,12 @@ class JudgingGateway:
     never arrived can only reject a prompt, never let one through.
     """
 
-    def __init__(self, gateway: ModelGateway) -> None:
-        """Bind the shared gateway."""
-        self._gateway = gateway
+    gateway: ModelGateway
 
     async def ask(self, route: ModelRoute, prompt: str) -> str:
         """Return the judge's answer, or an empty string when it gave none."""
         try:
-            return await self._gateway.complete(route, prompt)
+            return await self.gateway.complete(route, prompt)
         except ModelGatewayError:
             logger.warning("Judging model %s gave no usable answer.", route.model)
             return ""
