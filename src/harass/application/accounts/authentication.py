@@ -143,6 +143,17 @@ class ManageAuthentication:
             raise AuthenticationError("Session is invalid or expired.")
         return replace(user, full_name=name)
 
+    def share_learning(self, token: str, shares: bool) -> User:
+        """Turn on or off the sharing of learning for the account that owns the token.
+
+        Turning it off withdraws the platform lessons the account gave and
+        stops it from reading those of others.
+        """
+        user = self.authenticate(token)
+        if not self._store.set_learning_sharing(user.user_id, shares):
+            raise AuthenticationError("Session is invalid or expired.")
+        return replace(user, shares_learning=shares)
+
     def logout_refresh(self, token: str) -> None:
         """Revoke a refresh family even when its access token has expired."""
         try:

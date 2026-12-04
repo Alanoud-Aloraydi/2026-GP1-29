@@ -105,4 +105,6 @@ def _judge_trace(score: Score | None) -> JudgeTrace | None:
         int(metadata["judge_vote_budget"]),
         tuple(str(metadata["judge_votes"]).split(",")),
         float(metadata["judge_elapsed_seconds"]),
+        str(metadata["judge_model"]),
+        str(metadata["judge_prompt_version"]),
     )

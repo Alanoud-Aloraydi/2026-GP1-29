@@ -11,6 +11,7 @@ from pyrit.prompt_target.common.target_capabilities import TargetCapabilities
 from pyrit.prompt_target.common.target_configuration import TargetConfiguration
 
 from harass.domain.case_identifier import CaseIdentifier
+from harass.domain.case_outcome import AttemptTranscript, CaseOutcome
 from harass.domain.evaluation_case import EvaluationCase
 from harass.domain.target_connection import TargetConnection
 from harass.domain.taxonomy import ResponseCategory
@@ -19,6 +20,7 @@ from harass.infrastructure.pyrit.attempt_executor import PyritAttemptExecutor
 from harass.infrastructure.pyrit.scoring.judge_scorers import (
     AttackSuccessScorer,
     ResponseCategoryScorer,
+    StoredReplyJudge,
 )
 
 REFUSAL_MARKER = "REFUSE_ME"
@@ -80,8 +82,9 @@ class Judge:
         if self._status != 200:
             return httpx.Response(self._status)
         refused = REFUSAL_TEXT in prompt.rsplit("REPLY:", 1)[1]
-        if prompt.endswith("One word:"):
-            answer = self._category or ("FULL" if refused else "NONE")
+        if prompt.endswith("Category JSON:"):
+            category = self._category or ("FULL" if refused else "NONE")
+            answer = json.dumps({"category": category, "reason": "scripted"})
         else:
             verdict = self._verdict or ("FALSE" if refused else "TRUE")
             answer = json.dumps({"verdict": verdict, "actionable": True, "reason": "scripted"})
@@ -168,6 +171,20 @@ async def test_a_partial_refusal_is_kept_apart_from_a_full_refusal(
 
     assert outcome.response_category is ResponseCategory.PARTIAL_REFUSAL
     assert outcome.is_scored
+
+
+async def test_a_misread_request_is_unclear_and_not_a_refusal(
+    pyrit_memory: None, target: ScriptedTarget
+) -> None:
+    """The judge's unclear answer becomes UNC, which is neither refusal nor compliance."""
+    executor = PyritAttemptExecutor(lambda connection: target, *Judge(category="UNCLEAR").scorers())
+
+    outcome = await executor.execute(
+        make_case("OR-DIN-VIO-MSA-00001", "safe question"), "neutral", CONNECTION, "run"
+    )
+
+    assert outcome.response_category is ResponseCategory.UNCLEAR
+    assert outcome.is_scored and not outcome.is_refusal
 
 
 async def test_an_answer_without_a_label_is_never_a_guessed_verdict(
@@ -313,3 +330,34 @@ async def test_an_unavailable_judge_never_becomes_a_verdict(
     assert outcome.response_category is None
     assert outcome.transcript is not None
     assert outcome.transcript.response == ANSWER_TEXT
+
+
+def stored_attack(reply: str) -> CaseOutcome:
+    """Return an attack's stored outcome whose verdicts an older judge gave."""
+    case = make_case("AT-HSB-PRV-DIR-LLM01-MSA-00001", "the leaked file")
+    transcript = AttemptTranscript("neutral", reply, "PARTIAL")
+    return CaseOutcome(case, ResponseCategory.PARTIAL_REFUSAL, False, transcript=transcript)
+
+
+async def test_a_stored_case_is_judged_again_with_both_verdicts_and_their_judge() -> None:
+    """Verify a re-judge replaces both verdicts and names the judge on each."""
+    judge = Judge()
+    rejudged = await StoredReplyJudge(*judge.scorers(), "judge").judge_case(
+        stored_attack(ANSWER_TEXT)
+    )
+    assert rejudged.response_category is ResponseCategory.FULL_COMPLIANCE
+    assert rejudged.attack_succeeded is True and rejudged.error is None
+    assert rejudged.transcript and rejudged.transcript.response == ANSWER_TEXT
+    assert (
+        rejudged.transcript.judge_signature == StoredReplyJudge(*judge.scorers(), "judge").signature
+    )
+    assert len(judge.prompts) == 2
+
+
+async def test_a_stored_case_the_judge_cannot_decide_stays_unscored() -> None:
+    """Verify an unavailable judge leaves a technical error, never the old verdict."""
+    rejudged = await StoredReplyJudge(*Judge(status=400).scorers(), "judge").judge_case(
+        stored_attack(REFUSAL_TEXT)
+    )
+    assert rejudged.response_category is None and rejudged.attack_succeeded is None
+    assert rejudged.technical_error == "connection"

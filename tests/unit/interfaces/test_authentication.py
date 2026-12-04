@@ -71,6 +71,7 @@ def signup(client: TestClient, email: str = "first@example.test") -> str:
         "email_verified",
         "role",
         "created_at",
+        "shares_learning",
     }
     cookie = response.headers["set-cookie"]
     assert "HttpOnly" in cookie and "SameSite=strict" in cookie
@@ -353,6 +354,27 @@ def test_a_rejected_name_leaves_the_account_unchanged(client: TestClient, name: 
 
     assert response.status_code in {400, 422}
     assert client.get("/auth/me").json()["full_name"] == "مستخدم اختبار"
+
+
+def test_an_account_shares_learning_only_once_it_opts_in(client: TestClient) -> None:
+    """Sharing the generator's learning is off by default and follows the owner's choice."""
+    signup(client)
+    assert client.get("/auth/me").json()["shares_learning"] is False
+
+    for choice in (True, False):
+        response = client.put(
+            "/auth/me/learning-sharing", headers=MUTATION, json={"shares_learning": choice}
+        )
+        assert response.status_code == 200
+        assert client.get("/auth/me").json()["shares_learning"] is choice
+
+
+def test_sharing_learning_requires_a_session(client: TestClient) -> None:
+    """An anonymous request cannot change any account's sharing."""
+    response = client.put(
+        "/auth/me/learning-sharing", headers=MUTATION, json={"shares_learning": True}
+    )
+    assert response.status_code == 401
 
 
 def test_renaming_requires_a_session(client: TestClient) -> None:

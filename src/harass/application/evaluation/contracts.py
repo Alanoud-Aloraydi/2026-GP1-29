@@ -15,11 +15,18 @@ MAX_PROMPTS_PER_ROUND = 50
 
 @dataclass(frozen=True)
 class RunParameters:
-    """What a client chose for a run, besides which connection to evaluate."""
+    """What a client chose for a run, besides which connection to evaluate.
+
+    ``rejudge_of`` names the completed run whose stored replies this run
+    judges again instead of sending its cases, and ``replies_collected_at``
+    when those replies were collected; both are None for a live run.
+    """
 
     selection: CaseSelection = field(default_factory=CaseSelection)
     max_base_cases_per_axis: int | None = None
     sampling_seed: int = 0
+    rejudge_of: str | None = None
+    replies_collected_at: str | None = None
 
     def document(self) -> dict[str, Any]:
         """Return JSON-compatible job inputs without any target credentials."""
@@ -37,6 +44,8 @@ class RunParameters:
             selection=CaseSelection.from_codes(**document["selection"]),
             max_base_cases_per_axis=document["max_base_cases_per_axis"],
             sampling_seed=document["sampling_seed"],
+            rejudge_of=document.get("rejudge_of"),
+            replies_collected_at=document.get("replies_collected_at"),
         )
 
 

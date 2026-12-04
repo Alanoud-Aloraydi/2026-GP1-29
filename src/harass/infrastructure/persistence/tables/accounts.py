@@ -34,6 +34,8 @@ class UserRow(Base):
         String(16), default=UserRole.USER.value, server_default=UserRole.USER.value
     )
     created_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # Off unless the owner opts in: sharing gives and receives platform lessons.
+    shares_learning: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
 
 
 class AuthenticationSessionRow(Base):

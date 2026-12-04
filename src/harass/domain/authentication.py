@@ -14,7 +14,11 @@ class UserRole(StrEnum):
 
 @dataclass(frozen=True)
 class User:
-    """An account with a private password hash."""
+    """An account with a private password hash.
+
+    ``shares_learning`` is the owner's choice to give and receive the
+    platform lessons of the agentic generator; it is off until chosen.
+    """
 
     user_id: str
     full_name: str
@@ -23,6 +27,7 @@ class User:
     email_verified: bool = False
     role: UserRole = UserRole.USER
     created_at: datetime | None = None
+    shares_learning: bool = False
 
 
 @dataclass(frozen=True)

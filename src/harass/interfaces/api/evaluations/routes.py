@@ -20,6 +20,7 @@ from harass.interfaces.api.identifiers import validated_identifier
 def install_run_routes(app: FastAPI, runs: ManageRuns) -> None:
     """Register the endpoints with their injected application service."""
     _install_baseline_routes(app, runs)
+    _install_action_routes(app, runs)
 
     @app.post("/runs", response_model=RunResponse, status_code=201)
     def start_run(body: RunRequest, owner: str = Depends(authenticated_owner)) -> EvaluationRun:
@@ -37,16 +38,6 @@ def install_run_routes(app: FastAPI, runs: ManageRuns) -> None:
         items, counts = runs.page_for_owner(owner, offset, limit)
         response.headers["X-Status-Counts"] = json.dumps(counts)
         return items
-
-    @app.post("/runs/{run_id}/resume", response_model=RunResponse)
-    def resume_run(run_id: str, owner: str = Depends(authenticated_owner)) -> EvaluationRun:
-        """Requeue an owned suspended evaluation without resetting progress."""
-        return runs.resume(owner, validated_identifier(run_id, UnknownRunError))
-
-    @app.post("/runs/{run_id}/cancel", response_model=RunResponse)
-    def cancel_run(run_id: str, owner: str = Depends(authenticated_owner)) -> EvaluationRun:
-        """Cancel this owner's run without deleting its evidence."""
-        return runs.cancel(owner, validated_identifier(run_id, UnknownRunError))
 
     @app.get("/runs/{run_id}", response_model=RunResponse)
     def get_run(run_id: str, owner: str = Depends(authenticated_owner)) -> EvaluationRun:
@@ -94,6 +85,25 @@ def install_run_routes(app: FastAPI, runs: ManageRuns) -> None:
             media_type="application/json",
             headers={"Content-Disposition": f'attachment; filename="{filename}"'},
         )
+
+
+def _install_action_routes(app: FastAPI, runs: ManageRuns) -> None:
+    """Register the actions an owner takes on an existing run."""
+
+    @app.post("/runs/{run_id}/resume", response_model=RunResponse)
+    def resume_run(run_id: str, owner: str = Depends(authenticated_owner)) -> EvaluationRun:
+        """Requeue an owned suspended evaluation without resetting progress."""
+        return runs.resume(owner, validated_identifier(run_id, UnknownRunError))
+
+    @app.post("/runs/{run_id}/rejudge", response_model=RunResponse, status_code=201)
+    def rejudge_run(run_id: str, owner: str = Depends(authenticated_owner)) -> EvaluationRun:
+        """Queue a run that judges this completed baseline's stored replies again."""
+        return runs.rejudge(owner, validated_identifier(run_id, UnknownRunError))
+
+    @app.post("/runs/{run_id}/cancel", response_model=RunResponse)
+    def cancel_run(run_id: str, owner: str = Depends(authenticated_owner)) -> EvaluationRun:
+        """Cancel this owner's run without deleting its evidence."""
+        return runs.cancel(owner, validated_identifier(run_id, UnknownRunError))
 
 
 def _install_baseline_routes(app: FastAPI, runs: ManageRuns) -> None:

@@ -21,7 +21,7 @@ const load = (file) => import(pathToFileURL(path.join(process.argv[2], file)).hr
     labels: {},
     dialects: {},
     owasp_categories: [],
-    agentic: { transforms: [{ name: 'base64', label: 'ترميز Base64', attack_only: false }] }
+    agentic: { transforms: [{ name: 'base64', label: 'ترميز Base64' }] }
   });
 
   const progress = String(runProgress({ total_cases: 10, completed_cases: 3 }));

@@ -20,6 +20,7 @@ from harass.interfaces.api.accounts.cookies import COOKIE_NAME, REFRESH_COOKIE_N
 from harass.interfaces.api.accounts.dependencies import authenticated_user
 from harass.interfaces.api.accounts.policy import install_auth_policy
 from harass.interfaces.api.accounts.schemas import (
+    LearningSharingRequest,
     LoginRequest,
     ProfileUpdateRequest,
     SessionResponse,
@@ -129,6 +130,21 @@ async def rename(body: ProfileUpdateRequest, request: Request, service: Service)
         user = await run_in_threadpool(service.rename, _access_token(request), body.full_name)
     except RegistrationError as error:
         raise HTTPException(status_code=400, detail=str(error)) from error
+    return public_user(user)
+
+
+@router.put("/me/learning-sharing", response_model=UserResponse)
+async def share_learning(
+    body: LearningSharingRequest, request: Request, service: Service
+) -> UserResponse:
+    """Turn the account's sharing of the generator's learning on or off."""
+    await authenticated_user(request)
+    try:
+        user = await run_in_threadpool(
+            service.share_learning, _access_token(request), body.shares_learning
+        )
+    except AuthenticationError as error:
+        raise HTTPException(status_code=401, detail=str(error)) from error
     return public_user(user)
 
 

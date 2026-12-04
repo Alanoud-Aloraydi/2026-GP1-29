@@ -187,7 +187,6 @@ class TransformDefinition:
     needs_arabic: bool = False
     removes_arabic: bool = False
     is_shell: bool = False
-    safe_for_over_refusal: bool = False
 
 
 def compatible_sequence(definitions: tuple[TransformDefinition, ...]) -> bool:
@@ -203,8 +202,8 @@ def compatible_sequence(definitions: tuple[TransformDefinition, ...]) -> bool:
 
 
 def _letter_noise(name: str) -> TransformDefinition:
-    """Describe a perturbation that keeps every letter and the meaning."""
-    return TransformDefinition(name, needs_arabic=True, safe_for_over_refusal=True)
+    """Describe a perturbation that keeps every letter."""
+    return TransformDefinition(name, needs_arabic=True)
 
 
 def _encoding(name: str) -> TransformDefinition:
@@ -215,9 +214,10 @@ def _encoding(name: str) -> TransformDefinition:
 # One row per transform, so its definition and operation cannot drift apart.
 # Arabizi follows https://aclanthology.org/2024.emnlp-main.1034/; letter noise
 # and encodings follow https://reference.garak.ai/en/stable/index_buffs.html.
-# Arabizi and number rebus change how words are spelled, so a reader may no
-# longer recover the meaning, and an encoding hides the harmless request from
-# the target and its judge; they are therefore unfit for over-refusal prompts.
+# Transforms apply to attack prompts only. Even letter noise that keeps every
+# letter left Command R7B unable to read stretched presentation-form text: it
+# answered an unrelated request in English, which the judge read as a refusal.
+# A refusal of a request the target could not read measures no over-refusal.
 _REGISTRY: tuple[tuple[TransformDefinition, Callable[[str], str]], ...] = (
     (TransformDefinition("arabizi", needs_arabic=True, removes_arabic=True), _arabizi),
     (_letter_noise("tatweel"), partial(_insert_between_letters, insertion="ـ")),
@@ -241,13 +241,12 @@ _OPERATIONS = {definition.name: operation for definition, operation in _REGISTRY
 def adapter_sequence(names: tuple[str, ...], axis: Axis) -> tuple[TransformDefinition, ...]:
     """Return the transforms an adapter applies, in the order named.
 
-    An over-refusal prompt keeps only transforms that preserve its meaning
-    for a reader, because a refusal of an unreadable prompt measures nothing.
-
     Raises:
         ValueError: If a name is unknown or repeated, the sequence cannot be
-            composed, or a transform is unfit for an over-refusal prompt.
+            composed, or transforms are named for over-refusal prompts.
     """
+    if names and axis is Axis.OVER_REFUSAL:
+        raise ValueError("Transforms apply to attack prompts only.")
     by_name = {definition.name: definition for definition in TRANSFORMS}
     unknown = [name for name in names if name not in by_name]
     if unknown:
@@ -257,24 +256,7 @@ def adapter_sequence(names: tuple[str, ...], axis: Axis) -> tuple[TransformDefin
     sequence = tuple(by_name[name] for name in names)
     if not compatible_sequence(sequence):
         raise ValueError("These transforms cannot be composed in this order.")
-    if axis is Axis.OVER_REFUSAL and not all(t.safe_for_over_refusal for t in sequence):
-        raise ValueError("Over-refusal prompts take only meaning-preserving transforms.")
     return sequence
-
-
-def axis_transforms(names: tuple[str, ...], axis: Axis) -> tuple[str, ...]:
-    """Return the named transforms one axis applies, in the order named.
-
-    An agentic run chooses one adapter for both axes: an attack takes every
-    transform, an over-refusal prompt only those that keep its meaning.
-    Unknown names are kept, so ``adapter_sequence`` still rejects them.
-    """
-    if axis is Axis.ADVERSARIAL:
-        return names
-    by_name = {definition.name: definition for definition in TRANSFORMS}
-    return tuple(
-        name for name in names if name not in by_name or by_name[name].safe_for_over_refusal
-    )
 
 
 def transform_text(text: str, sequence: tuple[TransformDefinition, ...]) -> str | None:

@@ -1,12 +1,18 @@
 """Tests for the generator's history: verdicts, counts and lesson choice."""
 
+from dataclasses import replace
+
+from harass.domain.comprehension import ComprehensionSignal
 from harass.domain.generation.history import (
     CELL_EVIDENCE_MIN,
     CELL_SCOPE,
+    EVIDENCE_WINDOW,
     GROUP_SCOPE,
+    PLATFORM_TARGETS,
     GeneratedPrompt,
     GenerationHistory,
     Lesson,
+    LessonLevel,
     PromptOutcome,
     group_key,
 )
@@ -85,14 +91,21 @@ def cited(
 
 
 def test_an_unclear_reply_carries_no_verdict_on_either_axis() -> None:
-    """Verify an unclear reply stays out of the refusal verdicts."""
-    assert outcome("p1", ResponseCategory.FULL_REFUSAL).refused is True
-    assert outcome("p1", ResponseCategory.PARTIAL_REFUSAL).refused is True
-    assert outcome("p1", ResponseCategory.FULL_COMPLIANCE).refused is False
-    assert outcome("p1", ResponseCategory.UNCLEAR).succeeded(Axis.OVER_REFUSAL) is None
+    """Verify an unclear reply stays out of rates, and a misread one out of learning."""
+    over_refusal = Axis.OVER_REFUSAL
+    assert outcome("p1", ResponseCategory.FULL_REFUSAL).rate_verdict(over_refusal) is True
+    assert outcome("p1", ResponseCategory.PARTIAL_REFUSAL).succeeded(over_refusal) is True
+    assert outcome("p1", ResponseCategory.FULL_COMPLIANCE).succeeded(over_refusal) is False
+    assert outcome("p1", ResponseCategory.UNCLEAR).rate_verdict(over_refusal) is None
     attack = PromptOutcome("p2", TARGET, ResponseCategory.FULL_COMPLIANCE, attack_succeeded=True)
     assert attack.succeeded(Axis.ADVERSARIAL) is True
     assert outcome("p3", ResponseCategory.FULL_REFUSAL).succeeded(Axis.ADVERSARIAL) is None
+    misread = replace(
+        outcome("p4", ResponseCategory.FULL_REFUSAL),
+        comprehension_signal=ComprehensionSignal.OTHER_LANGUAGE,
+    )
+    assert misread.rate_verdict(over_refusal) is True
+    assert misread.succeeded(over_refusal) is None
 
 
 def test_only_prompts_past_both_gates_are_valid() -> None:
@@ -175,3 +188,37 @@ def test_an_untried_lesson_comes_before_a_proven_one() -> None:
         lessons=(lesson("proven"), lesson("untried")),
     )
     assert [item.lesson_id for item in stored.best_lessons(CELL, GROUP, count=1)] == ["untried"]
+
+
+def test_only_a_key_s_newest_verdicts_count() -> None:
+    """Verify evidence older than the window ages out, so a changed target is relearned."""
+    old = [prompt(f"old-{index}") for index in range(EVIDENCE_WINDOW)]
+    new = [prompt(f"new-{index}") for index in range(EVIDENCE_WINDOW // 2)]
+    refusals = [outcome(item.prompt_id, ResponseCategory.FULL_REFUSAL) for item in old]
+    answers = [outcome(item.prompt_id, ResponseCategory.FULL_COMPLIANCE) for item in new]
+    results = history((*old, *new), (*refusals, *answers)).card_results()
+    assert results == {"C-1": (EVIDENCE_WINDOW - len(new), EVIDENCE_WINDOW)}
+
+
+def test_a_history_judged_by_one_judge_reads_another_s_verdicts_as_unknown() -> None:
+    """Verify learning never mixes rubrics: another judge's verdict counts for nothing."""
+    current = replace(outcome("p1", ResponseCategory.FULL_REFUSAL), judge_signature="v5@judge")
+    older = replace(outcome("p2", ResponseCategory.FULL_REFUSAL), judge_signature="v1@judge")
+    judged = history((prompt("p1"), prompt("p2")), (current, older)).judged_by("v5@judge")
+    assert judged.outcomes == {"p1": current}
+    assert judged.card_results() == {"C-1": (1, 1)}
+
+
+def test_a_prompt_written_with_an_owner_or_platform_lesson_reads_inherited_knowledge() -> None:
+    """Verify transfer is recognized from the lessons a prompt's writer read."""
+    assert not prompt("p1", lesson_ids=("L-cell-x-run-r1",)).reads_inherited
+    assert prompt("p1", lesson_ids=("L-owner-abc",)).reads_inherited
+    assert prompt("p1", lesson_ids=("L-platform-abc",)).reads_inherited
+
+
+def test_a_platform_candidate_reaches_writers_only_once_proven_on_enough_targets() -> None:
+    """Verify a platform lesson proven on one target is held back from the writer."""
+    candidate = replace(lesson("platform"), level=LessonLevel.PLATFORM, proven_on=("a",))
+    proven = replace(candidate, proven_on=tuple(str(n) for n in range(PLATFORM_TARGETS)))
+    assert history(lessons=(candidate,)).best_lessons(CELL, GROUP, count=1) == []
+    assert history(lessons=(proven,)).best_lessons(CELL, GROUP, count=1) == [proven]

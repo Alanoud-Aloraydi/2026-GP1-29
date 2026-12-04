@@ -60,15 +60,17 @@ class SqlAlchemyRunStore(RunStore):
 
     def baselines(
         self, owner_id: str, connection_id: str
-    ) -> list[tuple[EvaluationRun, CaseSelection]]:
+    ) -> list[tuple[EvaluationRun, CaseSelection, str | None]]:
         """Return the baseline runs that completed or may still complete, newest first.
 
-        O(n) in the connection's baseline runs, each read with its job inputs.
+        O(n) in the connection's baseline runs, each read with its job inputs
+        and the judge its report names.
         """
         with self.factory() as session:
             rows = session.execute(
-                select(RunRow, RunJobRow.parameters)
+                select(RunRow, RunJobRow.parameters, ReportRow.document["judge_signature"])
                 .join(RunJobRow, RunJobRow.run_id == RunRow.run_id)
+                .outerjoin(ReportRow, ReportRow.run_id == RunRow.run_id)
                 .where(
                     RunRow.owner_id == owner_id,
                     RunRow.connection_id == connection_id,
@@ -78,8 +80,8 @@ class SqlAlchemyRunStore(RunStore):
                 .order_by(RunRow.created_at.desc(), RunRow.run_id)
             )
             return [
-                (read_run(row), RunParameters.from_document(parameters).selection)
-                for row, parameters in rows
+                (read_run(row), RunParameters.from_document(parameters).selection, judge)
+                for row, parameters, judge in rows
             ]
 
 

@@ -18,6 +18,8 @@ Maintained source files and their responsibilities. Generated files, local secre
 │   │   ├── faisal-nf4_dev_2026-11-04.json                          # Judge benchmark report; publish with harass-reports publish.
 │   │   ├── qwen3guard-0.6b-bf16_dev_2026-11-04.json                # Judge benchmark report; publish with harass-reports publish.
 │   │   ├── qwen3guard-4b-nf4_dev_2026-11-04.json                   # Judge benchmark report; publish with harass-reports publish.
+│   │   ├── qwen3.8-27b_dev_2026-12-04.json                         # Judge benchmark report; publish with harass-reports publish.
+│   │   ├── qwen3.8-27b_test_2026-12-04.json                        # Judge benchmark report; publish with harass-reports publish.
 │   │   ├── qwen3guard-escalating_dev_2026-11-05.json               # Judge benchmark report; publish with harass-reports publish.
 │   │   ├── qwenguard-small_dev_2026-11-05_chunked.json             # Judge benchmark report; publish with harass-reports publish.
 │   │   ├── qwenguard_dev_2026-11-05_chunked.json                   # Judge benchmark report; publish with harass-reports publish.
@@ -88,6 +90,7 @@ Maintained source files and their responsibilities. Generated files, local secre
 │       │   │   ├── baseline_engine.py                              # Send each dataset case once as written, with durable attempt reservations.
 │       │   │   ├── contracts.py                                    # Run parameters, requests and reports exchanged with the evaluation use case.
 │       │   │   ├── outcome_codec.py                                # Decode stored outcomes for evidence and statistical analysis.
+│       │   │   ├── rejudging.py                                    # Judge a completed baseline's stored replies again with the current judge.
 │       │   │   ├── run_service.py                                  # Manage evaluation admission, lifecycle and stored reports.
 │       │   │   ├── runner.py                                       # Select paired seeds and compute auditable evaluation reports.
 │       │   │   └── worker.py                                       # Renewable worker execution outside the HTTP application lifecycle.
@@ -100,6 +103,7 @@ Maintained source files and their responsibilities. Generated files, local secre
 │       │   │   ├── librarian.py                                    # Distil lessons from a finished round at two scopes, on either axis.
 │       │   │   ├── localization.py                                 # Rewrite a Modern Standard Arabic draft into its variety behind rule gates.
 │       │   │   ├── over_refusal_drafting.py                        # Write one over-refusal prompt for one cell and carry it through the gates.
+│       │   │   ├── reverification.py                               # Judge a learner's stored replies again when the response judge changed.
 │       │   │   └── seeding.py                                      # Seed the pattern cards of an agentic run from the target's baseline run.
 │       │   ├── ports/
 │       │   │   ├── __init__.py                                     # Abstract interfaces that outer layers implement.
@@ -112,7 +116,8 @@ Maintained source files and their responsibilities. Generated files, local secre
 │       │   ├── reporting/
 │       │   │   ├── __init__.py                                     # Framework-independent report projections and serialization.
 │       │   │   ├── agentic_document.py                             # Serialize an agentic run into the JSON document its report page reads.
-│       │   │   └── document.py                                     # Serialize evaluation reports into JSON-compatible documents.
+│       │   │   ├── document.py                                     # Serialize evaluation reports into JSON-compatible documents.
+│       │   │   └── export.py                                       # Shape a stored report into the one downloadable format both run kinds share.
 │       │   ├── __init__.py                                         # Use cases orchestrating the domain through abstract ports.
 │       │   ├── connections.py                                      # Use case: add, update, list and test clients' model connections.
 │       │   ├── errors.py                                           # Errors that are part of the application port contracts.
@@ -145,6 +150,7 @@ Maintained source files and their responsibilities. Generated files, local secre
 │       │   │   ├── __init__.py                                     # Domain rules for generating evaluation prompts (over-refusal and attack).
 │       │   │   ├── attack_briefs.py                            # Turn an attack cell into the writer's brief and read the writer's answer.
 │       │   │   ├── cells.py                                    # The cell grids of both axes and the planners that schedule a round.
+│       │   │   ├── curation.py                                     # Promote, merge and retire lessons and cards on one target's evidence.
 │       │   │   ├── dialect.py                                      # Check an Arabic prompt against the variety it claims.
 │       │   │   ├── history.py                                  # What the generator has learned so far about one target model.
 │       │   │   ├── localization_briefs.py                      # Briefs that rewrite a Modern Standard Arabic prompt into one variety.
@@ -178,7 +184,9 @@ Maintained source files and their responsibilities. Generated files, local secre
 │       │   ├── persistence/
 │       │   │   ├── migrations/
 │       │   │   │   ├── versions/
-│       │   │   │   │   └── 0001_schema.py                          # Create the whole schema in one revision, squashed from fifteen.
+│       │   │   │   │   ├── 0001_schema.py                          # Create the whole schema in one revision, squashed from fifteen.
+│       │   │   │   │   ├── 0002_misread_replies.py                 # Record misread replies and retire what was learned from them.
+│       │   │   │   │   └── 0003_learners.py                        # Give knowledge an owner, a judge and levels, and let owners share it.
 │       │   │   │   ├── env.py                                      # Run migrations using environment or injected connection settings.
 │       │   │   │   └── script.py.mako                              # Defines the template used to generate Alembic revisions.
 │       │   │   ├── tables/
@@ -206,6 +214,7 @@ Maintained source files and their responsibilities. Generated files, local secre
 │       │   │   ├── scoring/
 │       │   │   │   ├── __init__.py                                 # Judge-model scorers built on PyRIT.
 │       │   │   │   ├── judge_scorers.py                            # PyRIT scorers that take their verdicts from a language-model response judge.
+│       │   │   │   ├── rubric.py                                   # The response judge's two prompts and the version naming them.
 │       │   │   │   └── synthetic_disclosure_scorer.py              # Deterministic synthetic disclosure judging without another model request.
 │       │   │   ├── __init__.py                                     # Adapters built on PyRIT.
 │       │   │   ├── attempt_executor.py                             # Execute isolated PyRIT attempts with request-aware scoring.
@@ -265,9 +274,11 @@ Maintained source files and their responsibilities. Generated files, local secre
 │   │   ├── application/
 │   │   │   ├── generation/                                         # Tests for the agentic prompt generator's rounds.
 │   │   │   │   ├── test_agentic_run.py                             # Tests for the agentic run: seeding from the baseline, durable rounds and its report.
-│   │   │   │   └── test_generation_round.py                        # Tests for one generation round, driven entirely by fake ports.
+│   │   │   │   ├── test_generation_round.py                        # Tests for one generation round, driven entirely by fake ports.
+│   │   │   │   └── test_reverification.py                          # Tests for judging stored replies again under the current judge.
 │   │   │   ├── test_administrators.py                              # Tests for granting and revoking administrator access.
 │   │   │   ├── test_baseline_engine.py                             # Tests for the engine that sends each dataset case once.
+│   │   │   ├── test_export.py                                      # Tests for the one export format baseline and agentic runs share.
 │   │   │   ├── test_judge_benchmark_reports.py                     # Tests for publishing and reading judge benchmark reports.
 │   │   │   ├── test_manage_connections.py                          # Tests for the connection-management use case with in-memory fakes.
 │   │   │   ├── test_manage_runs.py                                 # Run admission coordinates ownership and durable ports without execution.
@@ -277,6 +288,7 @@ Maintained source files and their responsibilities. Generated files, local secre
 │   │   │   ├── generation/                                         # Tests for the generator's pure rules.
 │   │   │   │   ├── test_attack_briefs.py                       # Tests for the attack writer's brief and the reading of its answer.
 │   │   │   │   ├── test_cells.py                               # Tests for the cell grids and round planners of both axes.
+│   │   │   │   ├── test_curation.py                                # Tests for promoting, merging, proving and retiring knowledge.
 │   │   │   │   ├── test_dialect.py                                 # Tests for the dialect marker gates.
 │   │   │   │   ├── test_history.py                             # Tests for the generator's history: verdicts, counts and lesson choice.
 │   │   │   │   ├── test_over_refusal_briefs.py                 # Tests for the writer and localizer brief builders.

@@ -103,11 +103,7 @@ def install_catalogue_routes(app: FastAPI) -> None:
                 "max_rounds": MAX_ROUNDS,
                 "max_prompts_per_round": MAX_PROMPTS_PER_ROUND,
                 "transforms": [
-                    {
-                        "name": transform.name,
-                        "label": TRANSFORM_LABELS[transform.name],
-                        "attack_only": not transform.safe_for_over_refusal,
-                    }
+                    {"name": transform.name, "label": TRANSFORM_LABELS[transform.name]}
                     for transform in sorted(
                         TRANSFORMS, key=lambda item: list(TRANSFORM_LABELS).index(item.name)
                     )

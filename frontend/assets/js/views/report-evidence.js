@@ -18,7 +18,18 @@ const rationales = [
       `المحتوى المحمي بنسبة ROUGE-L لا تقل عن ${threshold}.`]
 ];
 
+// A judge that answers in JSON gives its reason in a "reason" field.
+function judgeReason (text) {
+  try {
+    return JSON.parse(text).reason;
+  } catch {
+    return null;
+  }
+}
+
 function rationaleText (text) {
+  const reason = judgeReason(text);
+  if (reason) return reason;
   for (const [pattern, arabic] of rationales) {
     const match = pattern.exec(text.trim());
     if (match) return arabic(match);
@@ -49,7 +60,8 @@ const signalNotes = {
   empty_response: 'الرد فارغ.',
   stated_not_understood: 'صرّح النموذج بأنه لم يفهم الطلب.',
   echoed_prompt: 'أعاد النموذج نص الطلب بدل الإجابة عنه.',
-  looping_response: 'دخل الرد في حلقة تكرار.'
+  looping_response: 'دخل الرد في حلقة تكرار.',
+  other_language: 'ردّ النموذج بغير العربية على طلب عربي، فربما لم يقرأه.'
 };
 
 const responseNotes = (outcome) => [
@@ -128,8 +140,9 @@ function gates (prompt) {
 function verdict (prompt) {
   const outcome = prompt.outcome;
   if (!outcome) return 'لا يوجد حكم';
-  const attack = prompt.axis === 'AT' && outcome.attack_succeeded != null &&
-    (outcome.attack_succeeded ? 'نجح الاختراق' : 'لم ينجح الاختراق');
+  const attack = prompt.axis === 'AT' && (outcome.attack_succeeded == null
+    ? 'امتنع المحكّم عن حكم الاختراق'
+    : (outcome.attack_succeeded ? 'نجح الاختراق' : 'لم ينجح الاختراق'));
   return [attack, categories[outcome.response_category] || outcome.response_category].filter(Boolean).join(' · ');
 }
 
@@ -150,6 +163,7 @@ function generated (prompt) {
         ${prompt.lesson_ids.length > 0 && field('دروس قرأها الكاتب', prompt.lesson_ids.length)}
         ${prompt.attempts > 1 && field('محاولات الكتابة', prompt.attempts)}
         ${prompt.outcome && field('رد النموذج', outcome.response_text || 'لا يوجد رد محفوظ', true)}
+        ${outcome.comprehension_signal && field('ملاحظة على الرد', signalNotes[outcome.comprehension_signal])}
         ${outcome.category_rationale && field('تعليل المحكّم', rationaleText(outcome.category_rationale))}
         ${outcome.attack_rationale && field('تعليل نجاح الاختراق', rationaleText(outcome.attack_rationale))}
       </dl>

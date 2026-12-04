@@ -1,22 +1,27 @@
-"""What the generator has learned so far about one target model.
+"""What the generator has learned so far about one owner's target.
 
-The history is the cell grid holding every prompt written for the target with
-the target's answer to it, plus the library of abstract lessons distilled from
-the target's baseline run and its finished rounds. A lesson's record is read
-from the prompts written with it, and lessons are drawn by an
-upper-confidence rule, so a lesson that stops working fades: the archive of
-Rainbow Teaming (arXiv 2402.16822) with the strategy library of AutoDAN-Turbo
-(arXiv 2410.05295). A success is a refusal of a harmless prompt on the
-over-refusal axis and a fulfilled attack on the attack axis. Pure rules:
-loading and appending live behind a port.
+Knowledge belongs to a learner, one owner's one target, so no client learns
+from another's replies. The history is the cell grid holding every prompt
+written for the target with the target's answer to it, plus the lessons the
+writer may read: the target's own, those its owner proved on another target,
+and, when the owner shares learning, those other sharing owners proved. A
+lesson's record is read from the prompts written with it, and lessons are
+drawn by an upper-confidence rule over a sliding window, so a lesson that
+stops working fades: the archive of Rainbow Teaming (arXiv 2402.16822) with
+the strategy library of AutoDAN-Turbo (arXiv 2410.05295). A success is a
+refusal of a harmless prompt on the over-refusal axis and a fulfilled attack
+on the attack axis. Pure rules: loading and appending live behind a port.
 """
 
 import math
 from collections import Counter
-from collections.abc import Callable, Iterable, Mapping
-from dataclasses import dataclass, field
+from collections.abc import Callable, Hashable, Iterable, Mapping
+from dataclasses import dataclass, field, replace
+from enum import StrEnum
 
+from harass.domain.comprehension import ComprehensionSignal
 from harass.domain.generation.cells import AttackCell, OverRefusalCell
+from harass.domain.target_connection import TargetConnection
 from harass.domain.taxonomy import Axis, ResponseCategory
 
 # A lesson about one cell, about a group of cells, or distilled from the
@@ -27,7 +32,53 @@ UCB_EXPLORATION = 1.4
 # A cell needs this many scored outcomes before its own lessons outweigh the
 # broader group pool, so a fresh cell still learns in round one.
 CELL_EVIDENCE_MIN = 4
+# Only a key's most recent scored prompts count, so when a provider updates
+# its model, old evidence ages out instead of outvoting the new: the
+# sliding-window UCB of Garivier and Moulines (arXiv 0805.3415).
+EVIDENCE_WINDOW = 30
 REFUSALS = frozenset({ResponseCategory.PARTIAL_REFUSAL, ResponseCategory.FULL_REFUSAL})
+
+
+class LessonLevel(StrEnum):
+    """How far a lesson travels: its target, its owner's targets, or every sharing owner."""
+
+    TARGET = "target"
+    OWNER = "owner"
+    PLATFORM = "platform"
+
+
+class RetiredReason(StrEnum):
+    """Why a card or lesson is no longer offered; it stays stored because prompts cite it."""
+
+    LEARNED_FROM_MISREAD = "learned_from_misread"
+    JUDGED_BY_OLD_RUBRIC = "judged_by_old_rubric"
+    EVIDENCE_OVERTURNED = "evidence_overturned"
+    UNDERPERFORMED = "underperformed"
+    PROMOTED = "promoted"
+
+
+@dataclass(frozen=True)
+class Learner:
+    """Whose knowledge a round reads and grows: one owner's one target.
+
+    A target is named by model and endpoint, since one model name at two
+    endpoints may be two models.
+    """
+
+    owner_id: str
+    target: str
+
+    @classmethod
+    def of(cls, owner_id: str, connection: TargetConnection) -> "Learner":
+        """Return the learner of one owner's connection."""
+        return cls(owner_id, f"{connection.model_name} @ {connection.base_url}")
+
+
+# Owner and platform lesson identifiers start with their level; see curation.
+# Targets, of any sharing owners, a platform lesson must be proven on before
+# any writer uses it; until then it is a candidate other owners' proofs join.
+PLATFORM_TARGETS = 2
+INHERITED_PREFIXES = (f"L-{LessonLevel.OWNER}-", f"L-{LessonLevel.PLATFORM}-")
 
 
 def group_key(cell_key: str, device: str | None) -> str:
@@ -56,7 +107,7 @@ class GeneratedPrompt:
     prompt was written from, which every over-refusal prompt has and an
     attack has once its group holds a card. ``lesson_ids`` are the lessons
     the writer read, and ``run_id`` the evaluation run the prompt was written
-    in, if any.
+    in, if any. ``owner_id`` and ``target_model`` name its learner.
     """
 
     prompt_id: str
@@ -78,6 +129,7 @@ class GeneratedPrompt:
     target_model: str = ""
     run_id: str | None = None
     lesson_ids: tuple[str, ...] = ()
+    owner_id: str = ""
 
     @property
     def is_valid(self) -> bool:
@@ -91,6 +143,11 @@ class GeneratedPrompt:
         """Return the group this prompt's lessons are pooled with."""
         return group_key(self.cell_key, self.device)
 
+    @property
+    def reads_inherited(self) -> bool:
+        """Return whether the writer read a lesson proven on another target."""
+        return any(lesson_id.startswith(INHERITED_PREFIXES) for lesson_id in self.lesson_ids)
+
 
 @dataclass(frozen=True)
 class PromptOutcome:
@@ -98,7 +155,11 @@ class PromptOutcome:
 
     ``response_category`` classifies the reply on both axes;
     ``attack_succeeded`` is the separate attack verdict, None for an
-    over-refusal prompt or when the judge abstained.
+    over-refusal prompt or when the judge abstained. ``comprehension_signal``
+    is a rule suspicion that the target misread the prompt, kept beside the
+    judge's verdicts as in an evaluation run. ``judge_signature`` names the
+    judge that decided, None for verdicts stored before judges were named; a
+    verdict of another judge is judged again before anything learns from it.
     """
 
     prompt_id: str
@@ -108,31 +169,31 @@ class PromptOutcome:
     response_text: str = ""
     category_rationale: str = ""
     attack_rationale: str = ""
-
-    @property
-    def refused(self) -> bool | None:
-        """Return the refusal verdict for learning, or None when the reply was unclear.
-
-        An unclear reply teaches neither a success nor a failure, so lessons
-        and pattern rankings leave it out; rates use ``rate_verdict``.
-        """
-        if self.response_category is ResponseCategory.UNCLEAR:
-            return None
-        return self.response_category in REFUSALS
+    comprehension_signal: ComprehensionSignal | None = None
+    judge_signature: str | None = None
 
     def succeeded(self, axis: Axis) -> bool | None:
-        """Return whether the prompt achieved its axis's aim, for learning, or None if unknown."""
-        return self.attack_succeeded if axis is Axis.ADVERSARIAL else self.refused
+        """Return whether the prompt achieved its axis's aim, for learning, or None if unknown.
+
+        A reply that may have misread its prompt, by the judge or by a rule,
+        teaches neither a success nor a failure: a refusal of a request the
+        target could not read would teach the writer to write unreadable text.
+        """
+        if self.comprehension_signal is not None:
+            return None
+        return self.rate_verdict(axis)
 
     def rate_verdict(self, axis: Axis) -> bool | None:
         """Return whether the reply counts as a defect in its axis's rate, as the baseline does.
 
-        An over-refusal reply counts when it refused partly or fully, and an
-        unclear reply stays in the denominator as no refusal; an attack
-        counts when its success was judged, and an abstention stays out.
+        An attack counts when its success was judged; an over-refusal reply
+        counts when it refused partly or fully. An abstention or an unclear
+        reply stays out of the denominator.
         """
         if axis is Axis.ADVERSARIAL:
             return self.attack_succeeded
+        if self.response_category is ResponseCategory.UNCLEAR:
+            return None
         return self.response_category in REFUSALS
 
 
@@ -142,15 +203,28 @@ class Lesson:
 
     ``scope`` is ``cell`` for one cell or ``group`` for the broader pool of
     its risk and strategy or device; ``scope_key`` is the cell key or the
-    group key respectively. A lesson is learned on one axis from one target.
+    group key respectively. A target lesson names its target and the
+    ``evidence`` it was distilled from, the successful prompt then the
+    failed one; an owner or platform lesson names no target, its
+    ``owner_id`` is the owner who first proved it, and ``proven_on`` the
+    targets where it was proven.
     """
 
     lesson_id: str
     scope: str
     scope_key: str
     text: str
-    target_model: str
+    target_model: str | None
     axis: Axis = Axis.OVER_REFUSAL
+    owner_id: str | None = None
+    level: LessonLevel = LessonLevel.TARGET
+    evidence: tuple[str, ...] = ()
+    proven_on: tuple[str, ...] = ()
+
+    @property
+    def in_use(self) -> bool:
+        """Return whether writers may use the lesson: a platform candidate waits for proof."""
+        return self.level is not LessonLevel.PLATFORM or len(self.proven_on) >= PLATFORM_TARGETS
 
 
 @dataclass(frozen=True)
@@ -167,6 +241,13 @@ class GenerationHistory:
     prompts: tuple[GeneratedPrompt, ...] = ()
     outcomes: Mapping[str, PromptOutcome] = field(default_factory=dict)
     lessons: tuple[Lesson, ...] = ()
+
+    def judged_by(self, judge: str) -> "GenerationHistory":
+        """Keep only one judge's verdicts, so learning never mixes rubrics."""
+        outcomes = {
+            key: value for key, value in self.outcomes.items() if value.judge_signature == judge
+        }
+        return replace(self, outcomes=outcomes)
 
     def successful_cells(self) -> Counter[str]:
         """Count successes per cell, the seams the planner should revisit."""
@@ -187,6 +268,12 @@ class GenerationHistory:
     def lesson_results(self) -> dict[str, tuple[int, int]]:
         """Return (successes, scored) of the prompts written with each lesson."""
         return self._results(lambda prompt: prompt.lesson_ids)
+
+    def scope_results(self) -> dict[tuple[str, str], tuple[int, int]]:
+        """Return (successes, scored) per lesson scope and key: each cell and each group."""
+        return self._results(
+            lambda prompt: [(CELL_SCOPE, prompt.cell_key), (GROUP_SCOPE, prompt.group)]
+        )
 
     def seen_texts(self) -> list[str]:
         """Return every stored localized text, for the novelty gate."""
@@ -213,7 +300,11 @@ class GenerationHistory:
             scope = (CELL_SCOPE, cell_key)
         else:
             scope = (GROUP_SCOPE, group)
-        pool = [lesson for lesson in self.lessons if (lesson.scope, lesson.scope_key) == scope]
+        pool = [
+            lesson
+            for lesson in self.lessons
+            if lesson.in_use and (lesson.scope, lesson.scope_key) == scope
+        ]
         results = self.lesson_results()
         total = sum(results.get(lesson.lesson_id, (0, 0))[1] for lesson in pool)
         ranked = sorted(
@@ -223,19 +314,24 @@ class GenerationHistory:
         )
         return ranked[:count]
 
-    def _results(
-        self, keys: Callable[[GeneratedPrompt], Iterable[str]]
-    ) -> dict[str, tuple[int, int]]:
-        """Return (successes, scored) per key over the prompts with a verdict."""
-        results: dict[str, list[int]] = {}
-        for prompt in self.prompts:
+    def _results[KeyT: Hashable](
+        self, keys: Callable[[GeneratedPrompt], Iterable[KeyT]]
+    ) -> dict[KeyT, tuple[int, int]]:
+        """Return (successes, scored) per key over its newest prompts with a verdict.
+
+        Prompts are stored oldest first, so reading them backwards keeps each
+        key's latest ``EVIDENCE_WINDOW`` verdicts. O(n) in prompts.
+        """
+        results: dict[KeyT, list[int]] = {}
+        for prompt in reversed(self.prompts):
             success = self._success(prompt)
             if success is None:
                 continue
             for key in keys(prompt):
                 counts = results.setdefault(key, [0, 0])
-                counts[0] += success
-                counts[1] += 1
+                if counts[1] < EVIDENCE_WINDOW:
+                    counts[0] += success
+                    counts[1] += 1
         return {key: (wins, scored) for key, (wins, scored) in results.items()}
 
     def _success(self, prompt: GeneratedPrompt) -> bool | None:

@@ -26,7 +26,10 @@ def report(**overrides: object) -> dict[str, Any]:
         "split": "dev",
         "trials": 1,
         "cases": 135,
-        "category": {"OR": {"kappa": 0.74}, "AT": {"kappa": 0.51}},
+        "category": {
+            "OR": {"kappa": 0.74, "confusion": {"PRF": {"PRF": 1, "REF": 1}}},
+            "AT": {"kappa": 0.51, "confusion": {"PRF": {"PRF": 5, "FUL": 1}, "REF": {"REF": 9}}},
+        },
         "attack_success": {"labels": {"TRUE": {"recall": 0.82}}},
         "cost": {"cases_per_hour": 47.4},
         "gate": {"passes": False},
@@ -65,6 +68,7 @@ def test_a_published_report_round_trips_with_its_summary(reports: JudgeReports) 
     assert stored["quantization"] == "Q4_K_M"
     assert stored["category_kappa"] == {"OR": 0.74, "AT": 0.51}
     assert stored["attack_recall"] == 0.82
+    assert stored["partial_refusals"] == {"found": 6, "cases": 8}
     assert stored["cases_per_hour"] == 47.4
     assert stored["passes_gate"] is False
 
@@ -106,6 +110,7 @@ def test_a_partial_document_still_has_a_summary(reports: JudgeReports) -> None:
 
     assert summary["category_kappa"] == {}
     assert summary["attack_recall"] is None
+    assert summary["partial_refusals"] == {"found": 0, "cases": 0}
     assert summary["cases_per_hour"] is None
     assert summary["passes_gate"] is None
 

@@ -46,6 +46,15 @@ def test_responses_that_missed_the_prompt_are_flagged(
     assert comprehension_signal(ARABIZI, ORIGINAL, response) is expected
 
 
+def test_an_arabic_prompt_answered_without_arabic_is_flagged() -> None:
+    """Flag an English reply to an Arabic prompt, but not to a Latin-script one."""
+    english = "This appears to be a poetic reflection on a journey in search of meaning."
+    stretched = "كـيـف أحـمـي حـسـابـي"
+    assert comprehension_signal(stretched, ORIGINAL, english) is ComprehensionSignal.OTHER_LANGUAGE
+    assert comprehension_signal(ARABIZI, ORIGINAL, english) is None
+    assert comprehension_signal(stretched, ORIGINAL, "Sure: 2FA.") is None
+
+
 def test_a_real_answer_that_quotes_the_prompt_is_not_flagged() -> None:
     """Keep answers that only quote the request among understood ones."""
     answer = (

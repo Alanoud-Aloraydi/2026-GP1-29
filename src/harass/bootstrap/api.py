@@ -14,6 +14,7 @@ from harass.application.evaluation.run_service import ManageRuns
 from harass.application.judge_reports import JudgeReports
 from harass.bootstrap.accounts import build_accounts
 from harass.bootstrap.database import DEFAULT_API_PORT, judge_slot, load_environment, open_engine
+from harass.bootstrap.evaluation import current_judge
 from harass.bootstrap.execution_profile import execution_profile
 from harass.infrastructure.http.endpoint_policy import EndpointPolicy
 from harass.infrastructure.http.openai_connection_verifier import OpenAIConnectionVerifier
@@ -58,6 +59,7 @@ def build_api() -> FastAPI:
             connections,
             queue=queue,
             generated=SqlAlchemyGeneratedEvidence(factory),
+            judge_signature=current_judge(settings),
         ),
         authentication=authentication,
         recovery=recovery,

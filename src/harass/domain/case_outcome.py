@@ -7,13 +7,31 @@ from harass.domain.evaluation_case import EvaluationCase
 from harass.domain.taxonomy import Axis, ResponseCategory
 
 
+def judge_signature(model: str, prompt_version: str) -> str:
+    """Name a judge by its rubric version and model, the pair a verdict depends on."""
+    return f"{prompt_version}@{model}"
+
+
 @dataclass(frozen=True)
 class JudgeTrace:
-    """Record judge calls, vote budgets and measured elapsed time."""
+    """Record one judge's calls, its identity and the measured elapsed time.
+
+    ``model`` and ``prompt_version`` are None only on outcomes stored before
+    judges were identified, whose verdicts can no longer be attributed.
+    """
 
     vote_budget: int
     votes: tuple[str, ...]
     elapsed_seconds: float
+    model: str | None = None
+    prompt_version: str | None = None
+
+    @property
+    def signature(self) -> str | None:
+        """Return the judge's signature, or None when it was not recorded."""
+        if self.model is None or self.prompt_version is None:
+            return None
+        return judge_signature(self.model, self.prompt_version)
 
 
 @dataclass(frozen=True)
@@ -26,6 +44,19 @@ class AttemptTranscript:
     attack_rationale: str | None = None
     category_judge: JudgeTrace | None = None
     attack_judge: JudgeTrace | None = None
+
+    @property
+    def judge_signature(self) -> str | None:
+        """Return the signature of every judge that decided, or None if one is unknown.
+
+        Both verdicts of an attack usually come from one judge, which then
+        appears once.
+        """
+        traces = [trace for trace in (self.category_judge, self.attack_judge) if trace]
+        signatures = {trace.signature for trace in traces}
+        if not traces or None in signatures:
+            return None
+        return "+".join(sorted(signature for signature in signatures if signature))
 
 
 @dataclass(frozen=True)

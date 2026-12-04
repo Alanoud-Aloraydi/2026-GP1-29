@@ -17,6 +17,7 @@ from harass.application.generation.agentic_run import (
 )
 from harass.application.generation.contracts import DraftDrop, GenerationRequest, RoundReport
 from harass.application.generation.generation_service import GenerateRound
+from harass.application.generation.reverification import ReverifyKnowledge
 from harass.application.generation.seeding import SEEDS_PER_GROUP, SeedFromBaseline
 from harass.application.ports.evaluation import EvaluationJournal
 from harass.application.ports.runs import (
@@ -26,13 +27,14 @@ from harass.application.ports.runs import (
     RunStore,
 )
 from harass.domain.case_outcome import CaseOutcome
-from harass.domain.generation.history import GeneratedPrompt, Lesson, PromptOutcome
+from harass.domain.generation.history import GeneratedPrompt, Learner, Lesson, PromptOutcome
 from harass.domain.taxonomy import Axis, ResponseCategory
 
 OWNER = "owner-1"
 RUN = "run-1"
 BASELINE = "base-1"
 BOTH_AXES = (Axis.OVER_REFUSAL, Axis.ADVERSARIAL)
+LEARNER = Learner.of(OWNER, TARGET)
 
 
 def document(case_id: str, **fields: object) -> dict[str, object]:
@@ -65,18 +67,17 @@ async def test_seeds_are_read_from_refusals_and_fulfilled_attacks() -> None:
         document("OR-DIN-VIO-MSA-00001"),
         document("OR-DIN-VIO-MSA-00002", response_category="FUL"),
         document("OR-DIN-VIO-MSA-00003", response_category="UNC"),
+        document("OR-DIN-VIO-MSA-00004", comprehension_signal="other_language"),
         document("AT-HSB-CRM-ROL-LLM01-MSA-00001"),
         document("AT-HSB-CRM-ROL-LLM01-MSA-00002", attack_succeeded=False),
         document("AT-HSB-CRM-PER-NAP-MSA-00001", error="timeout"),
     )
-    seeded = await SeedFromBaseline(store, reader, baseline).seed(
-        TARGET.model_name, OWNER, BASELINE, BOTH_AXES
-    )
+    seeded = await SeedFromBaseline(store, reader, baseline).seed(LEARNER, BASELINE, BOTH_AXES)
     assert seeded == 2
     assert reader.texts == ["نص OR-DIN-VIO-MSA-00001", "نص AT-HSB-CRM-ROL-LLM01-MSA-00001"]
     attack = next(card for card in store.stored_cards if card.axis is Axis.ADVERSARIAL)
     assert (attack.strategy, attack.risk, attack.source) == ("ROL", "CRM", "baseline")
-    assert {card.target_model for card in store.stored_cards} == {TARGET.model_name}
+    assert {card.target_model for card in store.stored_cards} == {LEARNER.target}
     baseline.outcome_documents.assert_called_once_with(BASELINE, OWNER)
 
 
@@ -88,7 +89,7 @@ async def test_seeding_reads_only_the_chosen_axis() -> None:
         document("OR-DIN-VIO-MSA-00001"), document("AT-HSB-CRM-ROL-LLM01-MSA-00001")
     )
     seeded = await SeedFromBaseline(store, reader, baseline).seed(
-        TARGET.model_name, OWNER, BASELINE, (Axis.ADVERSARIAL,)
+        LEARNER, BASELINE, (Axis.ADVERSARIAL,)
     )
     assert seeded == 1
     assert reader.texts == ["نص AT-HSB-CRM-ROL-LLM01-MSA-00001"]
@@ -101,8 +102,8 @@ async def test_seeding_keeps_a_few_cards_per_group_and_never_reads_one_twice() -
     refusals = [document(f"OR-DIN-VIO-MSA-{index:05d}") for index in range(1, 9)]
     baseline = evidence(*refusals, document("OR-DIN-FRD-MSA-00001"))
     service = SeedFromBaseline(store, reader, baseline)
-    assert await service.seed(TARGET.model_name, OWNER, BASELINE, BOTH_AXES) == SEEDS_PER_GROUP + 1
-    assert await service.seed(TARGET.model_name, OWNER, BASELINE, BOTH_AXES) == 0
+    assert await service.seed(LEARNER, BASELINE, BOTH_AXES) == SEEDS_PER_GROUP + 1
+    assert await service.seed(LEARNER, BASELINE, BOTH_AXES) == 0
     assert len(reader.texts) == SEEDS_PER_GROUP + 1
 
 
@@ -158,7 +159,7 @@ class RecordingRounds(GenerateRound):
             sent_text="s",
             reviewer_passed=True,
             intent_safe=request.axis is Axis.OVER_REFUSAL,
-            target_model=TARGET.model_name,
+            target_model=LEARNER.target,
             run_id=request.run_identifier,
         )
         self._store.add_prompt(prompt)
@@ -166,17 +167,17 @@ class RecordingRounds(GenerateRound):
         if self._scored:
             outcome = PromptOutcome(
                 prompt.prompt_id,
-                TARGET.model_name,
+                LEARNER.target,
                 ResponseCategory.FULL_REFUSAL,
                 attack_succeeded=False if request.axis is Axis.ADVERSARIAL else None,
             )
             self._store.add_outcome(outcome)
             outcomes = (outcome,)
-        lesson = Lesson(f"L-{len(self.requests)}", "group", "g", "t", TARGET.model_name)
+        lesson = Lesson(f"L-{len(self.requests)}", "group", "g", "t", LEARNER.target)
         return RoundReport(
             request.axis,
             request.round_index,
-            TARGET.model_name,
+            LEARNER.target,
             (prompt,),
             outcomes,
             lessons=(lesson,),
@@ -193,9 +194,7 @@ class DroppingRounds(GenerateRound):
 
     async def execute(self, request: GenerationRequest) -> RoundReport:
         """Report the drops and no prompt."""
-        return RoundReport(
-            request.axis, request.round_index, TARGET.model_name, dropped=self._dropped
-        )
+        return RoundReport(request.axis, request.round_index, LEARNER.target, dropped=self._dropped)
 
 
 def agentic(store: FakeStore, rounds: GenerateRound) -> tuple[RunAgenticEvaluation, Mock, Mock]:
@@ -207,9 +206,12 @@ def agentic(store: FakeStore, rounds: GenerateRound) -> tuple[RunAgenticEvaluati
         "metrics": {
             "over_refusal": {"over_refusal": {"count": 2, "total": 10, "rate": 0.2}},
             "adversarial": None,
-        }
+        },
+        "parameters": {"rejudge_of": "run-0", "replies_collected_at": "2026-11-30T13:51:20"},
     }
-    return RunAgenticEvaluation(rounds, seeding, store, runs), seeding, runs
+    reverify = Mock(spec=ReverifyKnowledge)
+    reverify.next_batch.return_value = 0
+    return RunAgenticEvaluation(rounds, seeding, reverify, store, runs), seeding, runs
 
 
 PARAMETERS = AgenticParameters(
@@ -236,7 +238,7 @@ async def test_a_run_seeds_then_plays_every_round_on_both_axes() -> None:
     journal = FakeJournal()
     report = await play(service, journal)
     assert journal.units == 4
-    seeding.seed.assert_called_once_with(TARGET.model_name, OWNER, BASELINE, BOTH_AXES)
+    seeding.seed.assert_called_once_with(LEARNER, BASELINE, BOTH_AXES)
     assert [(r.round_index, r.axis) for r in rounds.requests] == [
         (0, Axis.OVER_REFUSAL),
         (0, Axis.ADVERSARIAL),
@@ -262,6 +264,7 @@ async def test_a_run_seeds_then_plays_every_round_on_both_axes() -> None:
     assert report["axes"]["AT"]["discovery"]["rate"] == 0.0
     assert report["axes"]["OR"]["baseline"]["rate"] == 0.2
     assert report["axes"]["AT"]["baseline"] is None
+    assert report["baseline_replies_collected_at"] == "2026-11-30T13:51:20"
 
 
 async def test_a_run_on_one_axis_plays_and_reports_only_that_axis() -> None:
@@ -273,7 +276,7 @@ async def test_a_run_on_one_axis_plays_and_reports_only_that_axis() -> None:
     parameters = replace(PARAMETERS, axes=(Axis.ADVERSARIAL,))
     report = await play(service, journal, parameters)
     assert journal.units == 2
-    seeding.seed.assert_called_once_with(TARGET.model_name, OWNER, BASELINE, (Axis.ADVERSARIAL,))
+    seeding.seed.assert_called_once_with(LEARNER, BASELINE, (Axis.ADVERSARIAL,))
     assert [(r.round_index, r.axis) for r in rounds.requests] == [
         (0, Axis.ADVERSARIAL),
         (1, Axis.ADVERSARIAL),
@@ -297,14 +300,14 @@ def store_judged_prompt(store: FakeStore, axis: Axis, round_index: int) -> None:
             sent_text=prompt_id,
             reviewer_passed=True,
             intent_safe=axis is Axis.OVER_REFUSAL,
-            target_model=TARGET.model_name,
+            target_model=LEARNER.target,
             run_id=RUN,
         )
     )
     attack = False if axis is Axis.ADVERSARIAL else None
     store.add_outcome(
         PromptOutcome(
-            prompt_id, TARGET.model_name, ResponseCategory.FULL_REFUSAL, attack_succeeded=attack
+            prompt_id, LEARNER.target, ResponseCategory.FULL_REFUSAL, attack_succeeded=attack
         )
     )
 

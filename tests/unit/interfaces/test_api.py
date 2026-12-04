@@ -80,10 +80,17 @@ def client() -> Iterator[TestClient]:
         connections,
         queue=queue,
         generated=SqlAlchemyGeneratedEvidence(factory),
+        judge_signature="api-judge",
     )
     app = create_app(connections, runs)
     app.state.test_worker = ProcessRuns(
-        queue, connections, cast(RunEvaluation, StubEvaluation()), None
+        queue,
+        connections,
+        cast(RunEvaluation, StubEvaluation()),
+        None,
+        judge_signature="api-judge",
+        experiment={},
+        rejudging=lambda source: cast(RunEvaluation, StubEvaluation()),
     )
     # This isolated fixture bypasses authentication explicitly, never through a
     # production header.
@@ -164,8 +171,7 @@ def test_evaluation_options_list_the_dataset_classifications(client: TestClient)
     assert not {"templates", "transforms"} & response.json().keys()
     agentic = response.json()["agentic"]
     assert (agentic["max_rounds"], agentic["max_prompts_per_round"]) == (5, 50)
-    transforms = {item["name"]: item for item in agentic["transforms"]}
-    assert transforms["arabizi"]["attack_only"] and not transforms["tatweel"]["attack_only"]
+    assert {"arabizi", "tatweel"} <= {item["name"] for item in agentic["transforms"]}
     assert all(item["label"] for item in agentic["transforms"])
 
 

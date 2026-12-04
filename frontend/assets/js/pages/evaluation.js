@@ -8,7 +8,6 @@ const transformOption = (transform) => html`
   <label>
     <input type="checkbox" name="transform" value="${transform.name}">
     ${transform.label}
-    ${transform.attack_only && html`<span class="chip">الاختراق فقط</span>`}
   </label>`;
 
 const baselineOption = (run) => new Option(
@@ -33,6 +32,12 @@ async function evaluationForm () {
   };
   const update = () => {
     document.getElementById('agenticStep').hidden = !agentic();
+    // Transforms reach attack prompts only, so a run without attacks takes none.
+    const attacks = checked('axis').value !== 'OR';
+    form.querySelectorAll('[name=transform]').forEach((input) => {
+      input.disabled = !attacks;
+      input.checked &&= attacks;
+    });
     document.querySelectorAll('[data-summary]').forEach((element) => {
       element.textContent = summary[element.dataset.summary]();
     });

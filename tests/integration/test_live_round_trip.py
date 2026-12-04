@@ -20,7 +20,7 @@ from harass.domain.taxonomy import Axis, BypassStrategy
 from harass.infrastructure.dataset.spreadsheet_seed_source import SpreadsheetSeedSource
 from harass.infrastructure.http.model_gateway import ModelGateway
 from harass.infrastructure.pyrit.judge_request_audit import audited_client
-from harass.infrastructure.pyrit.scoring.judge_scorers import CATEGORY_PROMPT
+from harass.infrastructure.pyrit.scoring.rubric import CATEGORY_PROMPT
 from harass.infrastructure.settings import Settings
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -40,7 +40,7 @@ async def test_current_executor_live_round_trip(
         os.environ.get("HARASS_TARGET_MODEL", ""),
         os.environ.get("HARASS_TARGET_API_KEY", ""),
     )
-    executor, judge = build_attempt_executor(settings)
+    executor, _, judge = build_attempt_executor(settings)
     selection = CaseSelection(
         axis=axis,
         strategies=frozenset({BypassStrategy.OBFUSCATION})

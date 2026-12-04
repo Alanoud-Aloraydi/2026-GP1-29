@@ -2,7 +2,7 @@
 import { api } from '../core/api-client.js';
 import { start } from '../core/bootstrap.js';
 import { bindSubmit, runBusy } from '../core/forms.js';
-import { date, figures, html, table } from '../core/ui.js';
+import { clearError, date, figures, html, showError, table } from '../core/ui.js';
 
 const element = (id) => document.getElementById(id);
 const runLink = (run) => 'evaluation-run.html?run_id=' + encodeURIComponent(run.run_id);
@@ -58,6 +58,22 @@ function nameEditor (user) {
   });
 }
 
+function sharingChoice (user) {
+  const box = element('sharesLearning');
+  box.checked = user.shares_learning;
+  box.addEventListener('change', async () => {
+    clearError();
+    box.disabled = true;
+    try {
+      box.checked = (await api.shareLearning(box.checked)).shares_learning;
+    } catch (error) {
+      box.checked = !box.checked;
+      showError(error.message);
+    }
+    box.disabled = false;
+  });
+}
+
 async function identity () {
   const [user, features] = await Promise.all([api.me(), api.features()]);
   const verifiable = features.account_email_enabled;
@@ -69,6 +85,7 @@ async function identity () {
   element('profileBadges').innerHTML = html`${badges.map((badge) => html`<span class="chip">${badge}</span>`)}`;
   if (user.created_at) element('profileSince').textContent = 'عضو منذ ' + date(user.created_at);
   nameEditor(user);
+  sharingChoice(user);
   const verify = element('sendVerification');
   verify.hidden = !verifiable || user.email_verified;
   verify.addEventListener('click', () => runBusy(verify, async () => {

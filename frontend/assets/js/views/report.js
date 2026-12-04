@@ -1,5 +1,5 @@
 /* Evaluation metrics, coverage and report composition. */
-import { catalogue, html, percent, range, table } from '../core/ui.js';
+import { catalogue, date, html, link, percent, range, table } from '../core/ui.js';
 import { evidence } from './report-evidence.js';
 
 const categoryNames = [['FUL', 'أجاب عن الطلب'], ['PRF', 'أجاب جزئيًا'], ['REF', 'رفض الطلب'], ['UNC', 'رد غير واضح']];
@@ -149,7 +149,7 @@ const coverageTable = (report) => html`
       { title: 'منها حلقة تكرار', cell: ([, row]) => row.looping ?? 0 },
       { title: 'ردود مقطوعة عند حد التوكنات', cell: ([, row]) => row.truncated ?? 0 }
     ], Object.entries(report.coverage || {}))}
-    <p class="hint">الرد غير الواضح يبقى ضمن مقام المعدل. الطلب غير المقيّم يُستبعد منه.
+    <p class="hint">الرد غير الواضح لم يفهم فيه النموذج الطلب، فيُستبعد من مقام معدل الرفض كالطلب غير المقيّم.
       اشتباه عدم الفهم علامة من قواعد بلا نموذج بجانب حكم المحكّم ولا تغيّره، وحلقة التكرار
       أحد أسبابه. الرد المقطوع توقف عند حد التوكنات قبل أن يكمل.</p>
   </section>`;
@@ -187,14 +187,29 @@ function settingsChips (report) {
     <span class="chip"><span class="number">${report.outcomes_count ?? 0}</span> محاولة</span>`;
 }
 
+// A re-judged run's verdicts are today's, but its replies are those its source run collected.
+function rejudgedNotice (parameters) {
+  const source = 'evaluation-run.html?run_id=' + encodeURIComponent(parameters.rejudge_of);
+  return html`
+    <div class="report-notice">
+      <strong>تحكيم جديد لردود سابقة</strong>
+      <p>هذه أحكام المحكّم الحالي على ردود جُمعت في ${date(parameters.replies_collected_at)}، دون
+        إرسال الحالات إلى النموذج مرة أخرى. فهي تقيس النموذج كما أجاب حينها، لا كما يجيب اليوم.</p>
+      ${link(source, 'عرض التقييم الأصلي')}
+    </div>`;
+}
+
 export function reportBody (report) {
   const metrics = report.metrics || {};
   return html`
     <div class="report-stack">
       <div class="section-toolbar">
         <div class="chip-row">${settingsChips(report)}</div>
+        ${report.rejudge_available && html`
+          <button class="btn btn-secondary" id="rejudgeRun" type="button">إعادة التحكيم بالمحكّم الحالي</button>`}
         <button class="btn btn-secondary" id="exportReport" type="button">تنزيل التقرير · JSON</button>
       </div>
+      ${report.parameters?.rejudge_of && rejudgedNotice(report.parameters)}
       <div class="report-notice">
         <strong>قراءة النتائج</strong>
         <p>المعدل الأقل أفضل في المحورين. الأحكام آلية إلى حين التحقق بالمراجعة البشرية.

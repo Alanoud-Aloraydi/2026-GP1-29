@@ -39,12 +39,13 @@ class RunStore(ABC):
     @abstractmethod
     def baselines(
         self, owner_id: str, connection_id: str
-    ) -> list[tuple[EvaluationRun, CaseSelection]]:
+    ) -> list[tuple[EvaluationRun, CaseSelection, str | None]]:
         """Return the owner's baseline runs on a connection that completed or may still.
 
         Each comes with the case selection it ran, so a caller can match its
-        axes and varieties, newest first. Cancelled and permanently failed
-        runs are left out.
+        axes and varieties, and the signature of the judge its report names,
+        None before it finishes or when its report names none, newest first.
+        Cancelled and permanently failed runs are left out.
         """
 
 

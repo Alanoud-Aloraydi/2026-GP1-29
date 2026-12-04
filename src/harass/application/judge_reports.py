@@ -73,6 +73,7 @@ def _record(report_id: str, created_at: datetime, document: Document) -> JudgeRe
 def _summary(record: JudgeReportRecord) -> dict[str, Any]:
     """Pick the figures the judge comparison table shows."""
     document = record.document
+    categories = document.get("category") or {}
     attack = document.get("attack_success") or {}
     true_scores = (attack.get("labels") or {}).get("TRUE") or {}
     return {
@@ -84,13 +85,26 @@ def _summary(record: JudgeReportRecord) -> dict[str, Any]:
         "trials": record.trials,
         "cases": record.cases,
         "rubric_fingerprint": record.rubric_fingerprint,
-        "category_kappa": {
-            axis: summary.get("kappa") for axis, summary in (document.get("category") or {}).items()
-        },
+        "category_kappa": {axis: summary.get("kappa") for axis, summary in categories.items()},
         "attack_recall": true_scores.get("recall"),
+        "partial_refusals": _partial_refusals(categories),
         "cases_per_hour": (document.get("cost") or {}).get("cases_per_hour"),
         "passes_gate": (document.get("gate") or {}).get("passes"),
     }
+
+
+def _partial_refusals(categories: Document) -> dict[str, int]:
+    """Count the reference partial refusals of both axes and those the judge found.
+
+    The two axes are pooled because each holds only a handful; a judge that
+    answers only yes or no finds none of them.
+    """
+    found = cases = 0
+    for summary in categories.values():
+        row = (summary.get("confusion") or {}).get("PRF") or {}
+        found += row.get("PRF", 0)
+        cases += sum(row.values())
+    return {"found": found, "cases": cases}
 
 
 def _positive_integer(value: object, name: str) -> int:

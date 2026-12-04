@@ -2,6 +2,7 @@
 
 from collections.abc import Callable, Iterator
 from datetime import datetime
+from threading import Lock
 from typing import Any
 
 from sqlalchemy import select, update
@@ -9,10 +10,11 @@ from sqlalchemy.orm import Session
 
 from harass.application.errors import EvaluationEngineError
 from harass.application.evaluation.outcome_codec import read_outcome
-from harass.application.ports.evaluation import EvaluationJournal
+from harass.application.ports.evaluation import EvaluationJournal, StoredReplies
 from harass.application.ports.runs import LeaseLostError, RunJob
 from harass.application.reporting.document import outcome_document
 from harass.domain.case_outcome import CaseOutcome
+from harass.domain.evaluation_case import EvaluationCase
 from harass.infrastructure.persistence.sessions import (
     SessionFactory,
     insert_for,
@@ -137,3 +139,44 @@ def stored_documents(
         for case_index, document in rows:
             last_case = case_index
             yield document
+
+
+class SqlAlchemyStoredReplies(StoredReplies):
+    """Read the replies a run stored, case by case, for judging them again.
+
+    The first read of a run indexes its case identifiers once, O(n) in its
+    outcomes; each reply is then one primary-key read.
+    """
+
+    def __init__(self, factory: SessionFactory) -> None:
+        """Bind the reads to the database."""
+        self._factory = factory
+        self._positions: dict[str, dict[str, int]] = {}
+        self._lock = Lock()
+
+    def reply(self, run_id: str, case: EvaluationCase) -> CaseOutcome | None:
+        """Return the outcome the run stored for a case, or None when it stored none."""
+        position = self._index(run_id).get(str(case.identifier))
+        if position is None:
+            return None
+        with job_session(self._factory) as session:
+            document = session.scalar(
+                select(RunOutcomeRow.document).where(
+                    RunOutcomeRow.run_id == run_id, RunOutcomeRow.case_index == position
+                )
+            )
+        return None if document is None else read_outcome(document, case=case)
+
+    def _index(self, run_id: str) -> dict[str, int]:
+        """Return where each case of a run is stored, reading it on first use."""
+        with self._lock:
+            if run_id not in self._positions:
+                with job_session(self._factory) as session:
+                    case_id = RunOutcomeRow.metric_document["case_id"].as_string()
+                    rows = session.execute(
+                        select(case_id, RunOutcomeRow.case_index).where(
+                            RunOutcomeRow.run_id == run_id
+                        )
+                    )
+                    self._positions[run_id] = {str(case): index for case, index in rows}
+            return self._positions[run_id]

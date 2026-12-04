@@ -1,16 +1,21 @@
 """Compose evaluation dependencies and configuration fingerprints."""
 
+import hashlib
 from functools import partial
 from pathlib import Path
+from typing import Any
 
 import httpx
 
 from harass.application.evaluation.baseline_engine import BaselineEngine
 from harass.application.evaluation.runner import RunEvaluation
 from harass.application.ports.evaluation import AttemptExecutor
+from harass.application.ports.generation import ReplyJudge
+from harass.domain.case_outcome import judge_signature
 from harass.infrastructure.dataset.spreadsheet_seed_source import SpreadsheetSeedSource
 from harass.infrastructure.http.endpoint_policy import EndpointPolicy
 from harass.infrastructure.http.model_gateway import ModelGateway, ModelRoute
+from harass.infrastructure.pyrit.scoring.rubric import PROMPT_VERSION
 from harass.infrastructure.settings import GenerationModel, Settings
 
 DATASET_FILE = Path("data/baseline_dataset.xlsx")
@@ -20,8 +25,8 @@ JUDGING_TEMPERATURE = 0.0
 # The judging models hide their answer behind reasoning tokens unless the
 # effort is low: at the default they returned reasoning and no content.
 REASONING_EFFORT = "low"
-# The category is one word; the attack verdict is a short JSON object.
-CATEGORY_TOKENS = 8
+# Both verdicts are short JSON objects that give their reason.
+CATEGORY_TOKENS = 150
 ATTACK_VERDICT_TOKENS = 300
 # Attempts each window slot commits before the run yields the judge slot.
 ATTEMPTS_PER_QUANTUM_SLOT = 50
@@ -39,13 +44,34 @@ def judging_route(model: GenerationModel, tokens: int) -> ModelRoute:
     )
 
 
-def build_attempt_executor(settings: Settings) -> tuple[AttemptExecutor, httpx.AsyncClient]:
+def current_judge(settings: Settings) -> str:
+    """Return the signature of the response judge both verdicts come from."""
+    return judge_signature(settings.response_judge.model, PROMPT_VERSION)
+
+
+def experiment(settings: Settings) -> dict[str, Any]:
+    """Return what a report must name to be repeated: judge, target settings and dataset."""
+    target = settings.target_generation
+    return {
+        "judge": {"model": settings.response_judge.model, "prompt_version": PROMPT_VERSION},
+        "target_generation": {
+            "temperature": target.temperature,
+            "max_completion_tokens": target.max_completion_tokens,
+        },
+        "dataset_sha256": hashlib.sha256(DATASET_FILE.read_bytes()).hexdigest(),
+    }
+
+
+def build_attempt_executor(
+    settings: Settings,
+) -> tuple[AttemptExecutor, ReplyJudge, httpx.AsyncClient]:
     """Build the target and judge tail that executes one scored attempt.
 
     Evaluation runs and the prompt generator share it, so a generated prompt
-    is sent and judged exactly like a dataset prompt. The returned client
-    talks to the response judge and belongs to the caller, which closes it.
-    An attack attempt costs two judge calls, its category and its verdict.
+    is sent and judged exactly like a dataset prompt, and a stored reply is
+    judged again by the same scorers. The returned client talks to the
+    response judge and belongs to the caller, which closes it. An attack
+    attempt costs two judge calls, its category and its verdict.
     """
     # PyRIT loads slowly; importing it here keeps it out of the API process,
     # which reads this module's paths but never runs attempts.
@@ -54,11 +80,18 @@ def build_attempt_executor(settings: Settings) -> tuple[AttemptExecutor, httpx.A
     from harass.infrastructure.pyrit.scoring.judge_scorers import (
         AttackSuccessScorer,
         ResponseCategoryScorer,
+        StoredReplyJudge,
     )
     from harass.infrastructure.pyrit.target_builder import build_target
 
     judge = audited_client("", JUDGE_TIMEOUT_SECONDS)
     gateway = ModelGateway(judge, JUDGE_TIMEOUT_SECONDS)
+    category = ResponseCategoryScorer(
+        gateway=gateway, route=judging_route(settings.response_judge, CATEGORY_TOKENS)
+    )
+    attack = AttackSuccessScorer(
+        gateway=gateway, route=judging_route(settings.response_judge, ATTACK_VERDICT_TOKENS)
+    )
     executor = PyritAttemptExecutor(
         partial(
             build_target,
@@ -67,15 +100,12 @@ def build_attempt_executor(settings: Settings) -> tuple[AttemptExecutor, httpx.A
                 settings.target_private_hosts, settings.target_allow_http
             ),
         ),
-        ResponseCategoryScorer(
-            gateway=gateway, route=judging_route(settings.response_judge, CATEGORY_TOKENS)
-        ),
-        AttackSuccessScorer(
-            gateway=gateway, route=judging_route(settings.response_judge, ATTACK_VERDICT_TOKENS)
-        ),
+        category,
+        attack,
         attempt_timeout_seconds=settings.attempt_timeout_seconds,
     )
-    return executor, judge
+    reply_judge = StoredReplyJudge(category, attack, settings.response_judge.model)
+    return executor, reply_judge, judge
 
 
 def build_evaluation(

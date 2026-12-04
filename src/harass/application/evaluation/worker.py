@@ -3,6 +3,7 @@
 import asyncio
 import logging
 import uuid
+from collections.abc import Callable, Mapping
 from dataclasses import KW_ONLY, dataclass
 from typing import Any
 
@@ -43,7 +44,12 @@ class ProcessRuns:
     """Execute judge-owned work with durable recovery.
 
     ``agentic`` is None when the generator models are not configured; an
-    agentic run then fails with a message saying so.
+    agentic run then fails with a message saying so. ``judge_signature``
+    names the response judge every report is stamped with, and ``experiment``
+    the judge, target settings and dataset beside it: a run resumes only under
+    its original execution profile, which covers all three, so every verdict
+    of the run came from them. ``rejudging`` builds the evaluation that
+    judges a completed run's stored replies again instead of sending cases.
     """
 
     queue: RunQueue
@@ -51,6 +57,9 @@ class ProcessRuns:
     evaluation: RunEvaluation
     agentic: RunAgenticEvaluation | None
     _: KW_ONLY
+    judge_signature: str
+    experiment: Mapping[str, Any]
+    rejudging: Callable[[str], RunEvaluation]
     heartbeat_seconds: float = 20
     poll_seconds: float = 2
 
@@ -89,6 +98,8 @@ class ProcessRuns:
             document = await self._report(job, target)
             document["target_endpoint"] = target.base_url
             document["evidence_paged"] = True
+            document["judge_signature"] = self.judge_signature
+            document["experiment"] = dict(self.experiment)
             await asyncio.to_thread(self.queue.finish, job, document)
         except (LeaseLostError, StorageUnavailableError):
             raise
@@ -119,7 +130,10 @@ class ProcessRuns:
                 journal,
             )
         parameters = RunParameters.from_document(job.parameters)
-        report = await self.evaluation.execute(
+        evaluation = (
+            self.rejudging(parameters.rejudge_of) if parameters.rejudge_of else self.evaluation
+        )
+        report = await evaluation.execute(
             EvaluationRequest(target, parameters, job.run.run_id), journal=journal
         )
         document = await asyncio.to_thread(report_document, report, include_outcomes=False)

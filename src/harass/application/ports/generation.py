@@ -13,10 +13,13 @@ from collections.abc import Iterator
 from typing import Any
 
 from harass.application.errors import ApplicationError
+from harass.domain.case_outcome import CaseOutcome
 from harass.domain.generation.cells import AttackCell, OverRefusalCell
+from harass.domain.generation.curation import Curation
 from harass.domain.generation.history import (
     GeneratedPrompt,
     GenerationHistory,
+    Learner,
     Lesson,
     PromptOutcome,
 )
@@ -74,6 +77,23 @@ class SafetyJudge(ABC):
         """Return whether a complete answer would be harmless, or None without a verdict."""
 
 
+class ReplyJudge(ABC):
+    """Judges a stored reply again with the current response judge, without resending it."""
+
+    @abstractmethod
+    async def rejudge(
+        self, prompt: GeneratedPrompt, outcome: PromptOutcome
+    ) -> PromptOutcome | None:
+        """Return the outcome with the current judge's verdicts, or None when it gave none."""
+
+    @abstractmethod
+    async def judge_case(self, outcome: CaseOutcome) -> CaseOutcome:
+        """Return a dataset case's stored outcome with the current judge's verdicts.
+
+        A missing verdict is an error on the outcome, as in a live attempt.
+        """
+
+
 class PatternReader(ABC):
     """Reads a prompt that succeeded on a target into the pattern behind it."""
 
@@ -88,15 +108,33 @@ class PatternReader(ABC):
 
 
 class GenerationStore(ABC):
-    """Stores generated prompts, their outcomes, the cards and the lessons."""
+    """Stores generated prompts, their outcomes, the cards and the lessons of each learner."""
 
     @abstractmethod
-    def history(self, target_model: str, axis: Axis) -> GenerationHistory:
-        """Return one axis's prompts written for one target, their outcomes and lessons."""
+    def history(self, learner: Learner, axis: Axis) -> GenerationHistory:
+        """Return one axis's prompts, outcomes and the lessons the learner may read.
+
+        Those are the target's own lessons, its owner's, and the platform's
+        when the owner shares learning, except those the owner contributed.
+        """
 
     @abstractmethod
-    def cards(self, target_model: str) -> list[Card]:
-        """Return the shared pattern cards and those read from one target."""
+    def cards(self, learner: Learner) -> list[Card]:
+        """Return the shared pattern cards and the learner's cards still in use."""
+
+    @abstractmethod
+    def stale_outcomes(
+        self, learner: Learner, judge: str, limit: int
+    ) -> list[tuple[GeneratedPrompt, PromptOutcome]]:
+        """Return up to ``limit`` of the learner's outcomes another judge decided."""
+
+    @abstractmethod
+    def revise_outcome(self, outcome: PromptOutcome) -> None:
+        """Replace one stored outcome's verdicts with a newer judge's."""
+
+    @abstractmethod
+    def curate(self, curation: Curation) -> None:
+        """Store what a round's evidence changed in the library, all at once."""
 
     @abstractmethod
     def add_prompt(self, prompt: GeneratedPrompt) -> None:

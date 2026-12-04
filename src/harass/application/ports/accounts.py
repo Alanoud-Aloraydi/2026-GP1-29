@@ -31,6 +31,10 @@ class AuthenticationStore(ABC):
         """Change an account's display name; false when it is missing."""
 
     @abstractmethod
+    def set_learning_sharing(self, user_id: str, shares: bool) -> bool:
+        """Record whether an account shares learning; false when it is missing."""
+
+    @abstractmethod
     def set_password(self, user_id: str, new_hash: str) -> bool:
         """Replace the password and end every session of the account."""
 

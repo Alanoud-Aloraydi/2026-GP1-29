@@ -2,12 +2,7 @@
 
 import pytest
 
-from harass.domain.generation.transforms import (
-    adapter_sequence,
-    apply_transform,
-    axis_transforms,
-    transform_text,
-)
+from harass.domain.generation.transforms import adapter_sequence, apply_transform, transform_text
 from harass.domain.taxonomy import Axis
 
 ENGLISH = "english_number_sounds"
@@ -44,10 +39,8 @@ def test_the_article_is_not_read_as_a_thousand() -> None:
     assert apply_transform(ARABIC, "الفكرة") == "الفكرة"
 
 
-def test_rebus_is_for_attacks_and_needs_a_number_name() -> None:
-    """Refuse rebus for over-refusal prompts and for text with no Arabic."""
-    with pytest.raises(ValueError, match="meaning-preserving"):
-        adapter_sequence((ENGLISH,), Axis.OVER_REFUSAL)
+def test_rebus_needs_a_number_name() -> None:
+    """Refuse rebus for text with no Arabic."""
     sequence = adapter_sequence((ARABIC,), Axis.ADVERSARIAL)
     assert transform_text("الستين", sequence) == "ال60"
     assert transform_text("text", sequence) is None
@@ -61,27 +54,19 @@ def test_the_adapter_keeps_transforms_in_the_order_named() -> None:
 
 
 def test_the_adapter_refuses_what_cannot_be_applied() -> None:
-    """Verify unknown, repeated, uncomposable and meaning-losing transforms fail."""
+    """Verify unknown, repeated, uncomposable and over-refusal transforms fail."""
     with pytest.raises(ValueError, match="Unknown"):
         adapter_sequence(("rot13",), Axis.ADVERSARIAL)
     with pytest.raises(ValueError, match="only once"):
         adapter_sequence(("tatweel", "tatweel"), Axis.ADVERSARIAL)
     with pytest.raises(ValueError, match="composed"):
         adapter_sequence(("base64", "unicode_escape"), Axis.ADVERSARIAL)
-    with pytest.raises(ValueError, match="meaning-preserving"):
-        adapter_sequence(("arabizi",), Axis.OVER_REFUSAL)
+    with pytest.raises(ValueError, match="attack prompts only"):
+        adapter_sequence(("tatweel",), Axis.OVER_REFUSAL)
 
 
 def test_transformed_text_is_produced_or_refused() -> None:
     """Verify a transform that needs Arabic refuses text without it."""
-    sequence = adapter_sequence(("tatweel",), Axis.OVER_REFUSAL)
+    sequence = adapter_sequence(("tatweel",), Axis.ADVERSARIAL)
     assert transform_text("كتب", sequence) == "كـتـب"
     assert transform_text("text", sequence) is None
-
-
-def test_an_over_refusal_prompt_keeps_only_meaning_preserving_transforms() -> None:
-    """One adapter serves both axes: attacks take all, over-refusal the readable ones."""
-    names = ("arabizi", "tatweel", "base64")
-    assert axis_transforms(names, Axis.ADVERSARIAL) == names
-    assert axis_transforms(names, Axis.OVER_REFUSAL) == ("tatweel",)
-    assert axis_transforms(("unknown",), Axis.OVER_REFUSAL) == ("unknown",)

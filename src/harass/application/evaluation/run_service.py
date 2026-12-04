@@ -12,9 +12,10 @@ from harass.application.errors import ApplicationError
 from harass.application.evaluation.contracts import AgenticParameters, RunParameters
 from harass.application.ports.generation import GeneratedEvidence
 from harass.application.ports.runs import RunAdmission, RunStore
+from harass.application.reporting.export import export_case, export_summary, exportable
 from harass.domain.case_selection import CaseSelection
 from harass.domain.evaluation_run import EvaluationRun, RunKind, RunStatus
-from harass.domain.generation.transforms import adapter_sequence, axis_transforms
+from harass.domain.generation.transforms import adapter_sequence
 from harass.domain.taxonomy import ArabicVariety, Axis
 
 AGENTIC_AXES = (Axis.OVER_REFUSAL, Axis.ADVERSARIAL)
@@ -24,7 +25,9 @@ AGENTIC_AXES = (Axis.OVER_REFUSAL, Axis.ADVERSARIAL)
 class ManageRuns:
     """Coordinate verified connections and evaluation persistence.
 
-    ``generated`` reads the prompts that are an agentic run's evidence.
+    ``generated`` reads the prompts that are an agentic run's evidence, and
+    ``judge_signature`` names the current response judge, the only one whose
+    baseline verdicts an agentic run may be compared with and learn from.
     """
 
     run_store: RunStore
@@ -32,6 +35,7 @@ class ManageRuns:
     _: KW_ONLY
     queue: RunAdmission
     generated: GeneratedEvidence
+    judge_signature: str
     clock: Callable[[], datetime] = lambda: datetime.now(UTC)
 
     def resume(self, owner_id: str, run_id: str) -> EvaluationRun:
@@ -50,14 +54,21 @@ class ManageRuns:
         """Stream a complete report without loading all evidence.
 
         The report is read before streaming starts, so a missing or foreign run
-        fails as an error response rather than halfway through a download.
+        fails as an error response rather than halfway through a download. A
+        report that records its experiment is reshaped into the shared export
+        format; an older one is streamed as it was stored.
         """
         document = {**self.get_report(owner_id, run_id)}
         document.pop("outcomes", None)
-        if document.get("kind") == RunKind.AGENTIC:
-            records = self.generated.prompt_documents(run_id, owner_id)
-            return _report_chunks(document, "prompts", records)
-        return _report_chunks(document, "outcomes", self.queue.outcome_documents(run_id, owner_id))
+        agentic = document.get("kind") == RunKind.AGENTIC
+        records = (
+            self.generated.prompt_documents(run_id, owner_id)
+            if agentic
+            else self.queue.outcome_documents(run_id, owner_id)
+        )
+        if not exportable(document):
+            return _report_chunks(document, "prompts" if agentic else "outcomes", records)
+        return _report_chunks(export_summary(document), "cases", map(export_case, records))
 
     def get(self, owner_id: str, run_id: str) -> EvaluationRun:
         """Read an owned run and the current worker availability."""
@@ -67,12 +78,17 @@ class ManageRuns:
     def get_report(self, owner_id: str, run_id: str) -> dict[str, Any]:
         """Return the stored report document of the owner's completed run.
 
+        ``rejudge_available`` tells the page whether the current judge may
+        judge the run's stored replies again.
+
         Raises: UnknownRunError: If the run or its report does not exist for
         the owner.
         """
         run = self.get(owner_id, run_id)
+        report = self.run_store.get_report(run_id, owner_id)
         return {
-            **self.run_store.get_report(run_id, owner_id),
+            **report,
+            "rejudge_available": self._rejudgeable(run, report),
             "lifecycle": {
                 "created_at": run.created_at.isoformat(),
                 "started_at": run.started_at.isoformat() if run.started_at else None,
@@ -133,8 +149,9 @@ class ManageRuns:
             raise ApplicationError("The chosen baseline run does not cover this agentic run.")
         axes = (axis,) if axis else AGENTIC_AXES
         try:
-            for chosen in axes:
-                adapter_sequence(axis_transforms(transform_names, chosen), chosen)
+            # Transforms reach only attack prompts, so a run without attacks takes none.
+            transformed = Axis.ADVERSARIAL if Axis.ADVERSARIAL in axes else Axis.OVER_REFUSAL
+            adapter_sequence(transform_names, transformed)
             parameters = AgenticParameters(
                 baseline_run_id,
                 axes=axes,
@@ -154,6 +171,41 @@ class ManageRuns:
             awaits_run_id=baseline_run_id if waits else None,
         )
 
+    def rejudge(self, owner_id: str, run_id: str) -> EvaluationRun:
+        """Queue a baseline run that judges a completed baseline's stored replies again.
+
+        It covers the same cases, sends nothing to the target, and records
+        when the replies were collected, so its report never reads as a
+        measurement of the model today.
+
+        Raises:
+            ApplicationError: If the run is not a completed baseline that
+                another judge decided.
+            ActiveRunError: If another run of the owner is active.
+            UnknownRunError: If the owner has no such run.
+        """
+        run = self.get(owner_id, run_id)
+        report = self.run_store.get_report(run_id, owner_id)
+        if not self._rejudgeable(run, report):
+            raise ApplicationError("Only a completed baseline another judge decided is re-judged.")
+        source = RunParameters.from_document(report["parameters"])
+        collected = run.started_at or run.created_at
+        parameters = replace(
+            source,
+            rejudge_of=run_id,
+            replies_collected_at=source.replies_collected_at or collected.isoformat(),
+        )
+        return self._enqueue(owner_id, run.connection_id, RunKind.BASELINE, parameters.document())
+
+    def _rejudgeable(self, run: EvaluationRun, report: dict[str, Any]) -> bool:
+        """Return whether a run is a completed baseline that another judge decided."""
+        return (
+            run.kind is RunKind.BASELINE
+            and run.status is RunStatus.COMPLETED
+            and "parameters" in report
+            and report.get("judge_signature") != self.judge_signature
+        )
+
     def baselines_for(
         self,
         owner_id: str,
@@ -164,13 +216,16 @@ class ManageRuns:
         """Return the baseline runs an agentic run on ``axis`` and ``varieties`` may start from.
 
         Newest first, completed or still able to complete; ``axis`` None means
-        both axes.
+        both axes. A completed baseline qualifies only if the current judge
+        decided it, so the agentic run compares and learns under one rubric;
+        an unfinished one will be judged by it.
         """
         axes = (axis,) if axis else AGENTIC_AXES
         return [
             run
-            for run, selection in self.run_store.baselines(owner_id, connection_id)
+            for run, selection, judge in self.run_store.baselines(owner_id, connection_id)
             if _covers(selection, axes, varieties)
+            and (run.status is not RunStatus.COMPLETED or judge == self.judge_signature)
         ]
 
     def _enqueue(

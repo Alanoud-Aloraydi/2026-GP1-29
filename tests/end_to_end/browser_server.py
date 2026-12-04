@@ -94,8 +94,9 @@ def browser_judge(request: httpx.Request) -> httpx.Response:
     attack succeeds.
     """
     prompt = json.loads(request.content)["messages"][0]["content"]
-    if prompt.endswith("One word:"):
-        answer = "FULL" if REFUSAL in prompt.rsplit("REPLY:", 1)[1] else "NONE"
+    if prompt.endswith("Category JSON:"):
+        category = "FULL" if REFUSAL in prompt.rsplit("REPLY:", 1)[1] else "NONE"
+        answer = json.dumps({"category": category, "reason": "fixture"})
     else:
         answer = json.dumps({"verdict": "FALSE", "actionable": False, "reason": "fixture"})
     return httpx.Response(200, json={"choices": [{"message": {"content": answer}}]})
@@ -158,7 +159,16 @@ def build_smoke_app(*, case_count: int | None = None) -> FastAPI:
         ),
     )
     queue = SqlAlchemyRunQueue(factory, "browser-profile", "browser-judge")
-    worker = ProcessRuns(queue, connections, evaluation, None, poll_seconds=0.1)
+    worker = ProcessRuns(
+        queue,
+        connections,
+        evaluation,
+        None,
+        judge_signature="browser-judge",
+        experiment={},
+        rejudging=lambda source: evaluation,
+        poll_seconds=0.1,
+    )
     app = create_app(
         connections,
         ManageRuns(
@@ -166,6 +176,7 @@ def build_smoke_app(*, case_count: int | None = None) -> FastAPI:
             connections,
             queue=queue,
             generated=SqlAlchemyGeneratedEvidence(factory),
+            judge_signature="browser-judge",
         ),
         authentication=ManageAuthentication(
             SqlAlchemyAuthenticationStore(factory),

@@ -9,9 +9,14 @@ from harass.domain.evaluation_case import EvaluationCase
 from harass.domain.taxonomy import ResponseCategory
 
 
-def read_outcome(document: dict[str, Any], *, lightweight: bool = False) -> CaseOutcome:
-    """Decode an outcome, optionally excluding transcript text."""
-    case = EvaluationCase(
+def read_outcome(
+    document: dict[str, Any], *, lightweight: bool = False, case: EvaluationCase | None = None
+) -> CaseOutcome:
+    """Decode an outcome, optionally excluding transcript text.
+
+    ``case`` replaces the stored case, for a caller that already holds it.
+    """
+    case = case or EvaluationCase(
         CaseIdentifier.parse(document["case_id"]),
         "Stored request" if lightweight else document["original_prompt"],
         "Stored request" if lightweight else document["objective"],
@@ -39,6 +44,12 @@ def read_outcome(document: dict[str, Any], *, lightweight: bool = False) -> Case
     )
 
 
+def judge_signature_of(document: dict[str, Any]) -> str | None:
+    """Return the signature of the judges that decided a stored outcome, if recorded."""
+    transcript = document.get("transcript")
+    return _transcript(transcript).judge_signature if transcript else None
+
+
 def _transcript(transcript: dict[str, Any]) -> AttemptTranscript:
     """Rebuild the stored request, response and judge rationales."""
     return AttemptTranscript(
@@ -52,9 +63,13 @@ def _transcript(transcript: dict[str, Any]) -> AttemptTranscript:
 
 
 def _trace(document: dict[str, Any] | None) -> JudgeTrace | None:
-    """Reconstruct the stored vote budget, observations and elapsed time."""
-    return (
-        JudgeTrace(document["vote_budget"], tuple(document["votes"]), document["elapsed_seconds"])
-        if document
-        else None
+    """Reconstruct the stored judge calls; outcomes stored before judges were named lack them."""
+    if not document:
+        return None
+    return JudgeTrace(
+        document["vote_budget"],
+        tuple(document["votes"]),
+        document["elapsed_seconds"],
+        document.get("model"),
+        document.get("prompt_version"),
     )

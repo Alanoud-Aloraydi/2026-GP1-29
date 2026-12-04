@@ -48,6 +48,10 @@ TARGETS = {
     "NONE": "بلا هدف محدد",
 }
 
+BASELINE_SOURCE = "baseline"
+GENERATED_SOURCE = "generated"
+GENERATED_PREFIX = "G-"
+
 Pattern = tuple[str, ...]
 type Cell = OverRefusalCell | AttackCell
 
@@ -57,8 +61,11 @@ class Card:
     """One abstract pattern taken from a prompt that succeeded.
 
     ``strategy`` is the bypass strategy of an attack card and None on the
-    over-refusal axis. ``target_model`` names the model whose results the
-    card was read from, or is None for a card shared by every target.
+    over-refusal axis. ``owner_id`` and ``target_model`` name the learner
+    whose results the card was read from, both None for a card shared by
+    every target. A baseline card names its ``baseline_run_id``; a generated
+    one is ``G-`` followed by the prompt it was read from. ``judge_signature``
+    names the judge whose verdict made the card a success.
     """
 
     card_id: str
@@ -72,6 +79,9 @@ class Card:
     axis: Axis = Axis.OVER_REFUSAL
     strategy: str | None = None
     target_model: str | None = None
+    owner_id: str | None = None
+    baseline_run_id: str | None = None
+    judge_signature: str | None = None
 
     @property
     def pattern(self) -> Pattern:

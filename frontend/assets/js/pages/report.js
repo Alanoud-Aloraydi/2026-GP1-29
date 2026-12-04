@@ -98,6 +98,11 @@ async function reportPage () {
       fetchEvidence = agentic ? api.getPrompts : api.getOutcomes;
       container.insertAdjacentHTML('beforeend', agentic ? agenticReportBody(report) : reportBody(report));
       document.getElementById('exportReport').addEventListener('click', () => downloadReport(runId));
+      const rejudge = document.getElementById('rejudgeRun');
+      rejudge?.addEventListener('click', () => runBusy(rejudge, async () => {
+        const created = await api.rejudgeRun(runId);
+        location.href = 'evaluation-run.html?run_id=' + encodeURIComponent(created.run_id);
+      }));
       if (report.evidence_paged) await loadEvidence(0);
     } else {
       container.insertAdjacentHTML('beforeend', baselineNotice(run) + runProgress(run));

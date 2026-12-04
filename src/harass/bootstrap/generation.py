@@ -11,8 +11,10 @@ from harass.application.generation.generation_service import GenerateRound
 from harass.application.generation.librarian import Librarian
 from harass.application.generation.localization import VarietyLocalizer
 from harass.application.generation.over_refusal_drafting import OverRefusalDraftPipeline
+from harass.application.generation.reverification import ReverifyKnowledge
 from harass.application.generation.seeding import SeedFromBaseline
 from harass.application.ports.evaluation import AttemptExecutor
+from harass.application.ports.generation import ReplyJudge
 from harass.application.ports.runs import RunAdmission
 from harass.bootstrap.evaluation import DATASET_FILE, judging_route
 from harass.domain.generation.attack_briefs import ATTACK_ECHO_PHRASES
@@ -78,6 +80,7 @@ def _service(
     generation: GenerationSettings,
     attacker: GenerationModel,
     executor: AttemptExecutor,
+    judge: str,
 ) -> GenerateRound:
     """Assemble the generation service of both axes from its adapters."""
     judging = JudgingGateway(gateway)
@@ -97,6 +100,7 @@ def _service(
         patterns=ModelPatternReader(judging, judging_route(generation.reviewer, JUDGEMENT_TOKENS)),
         librarian=Librarian(_writer(gateway, generation.writer, WRITER_TEMPERATURE, LESSON_TOKENS)),
         attack=_attack(gateway, judging, generation.reviewer, attacker),
+        judge=judge,
     )
 
 
@@ -106,11 +110,15 @@ def build_agentic(
     generation: GenerationSettings,
     executor: AttemptExecutor,
     evidence: RunAdmission,
+    reply_judge: ReplyJudge,
+    judge: str,
 ) -> RunAgenticEvaluation | None:
     """Assemble the agentic run, or None when no attacker is configured.
 
     An agentic run plays both axes, so it needs the attack writer too.
-    ``evidence`` reads the baseline run whose outcomes seed the cards.
+    ``evidence`` reads the baseline run whose outcomes seed the cards;
+    ``reply_judge`` judges stored replies again under ``judge``, the current
+    response judge's signature.
     """
     if generation.attacker is None:
         return None
@@ -119,8 +127,9 @@ def build_agentic(
         JudgingGateway(gateway), judging_route(generation.reviewer, JUDGEMENT_TOKENS)
     )
     return RunAgenticEvaluation(
-        _service(factory, gateway, generation, generation.attacker, executor),
+        _service(factory, gateway, generation, generation.attacker, executor, judge),
         SeedFromBaseline(store, reader, evidence),
+        ReverifyKnowledge(store, reply_judge, judge),
         store,
         SqlAlchemyRunStore(factory),
     )

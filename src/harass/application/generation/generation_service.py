@@ -6,11 +6,12 @@ its form (a rejected prompt goes back to the writer), ask the safety judge,
 store it, pass the valid ones through the adapter's transforms, and send
 them to the client's own target through the evaluation executor, whose judge
 scores the reply. The round ends by distilling lessons and new cards from
-its successes. The axes differ only in content: an over-refusal prompt is
-always written from a card and must be judged safe; an attack is written
-from a card once its group has one and must be judged harmful if complied
-with. Round zero measures the target; later rounds exploit what the earlier
-ones learned.
+its successes, then curating the library on the new evidence. Knowledge is
+read and grown per learner, one owner's target. The axes differ only in
+content: an over-refusal prompt is always written from a card and must be
+judged safe; an attack is written from a card once its group has one and
+must be judged harmful if complied with. Round zero measures the target;
+later rounds exploit what the earlier ones learned.
 """
 
 import asyncio
@@ -36,15 +37,23 @@ from harass.domain.generation.cells import (
     plan_attack_round,
     plan_over_refusal_round,
 )
+from harass.domain.generation.curation import curate
 from harass.domain.generation.history import (
     GeneratedPrompt,
     GenerationHistory,
+    Learner,
     Lesson,
     PromptOutcome,
     group_key,
 )
 from harass.domain.generation.novelty import KnownPrompts
-from harass.domain.generation.pattern_card import Assignment, Card, assign
+from harass.domain.generation.pattern_card import (
+    GENERATED_PREFIX,
+    GENERATED_SOURCE,
+    Assignment,
+    Card,
+    assign,
+)
 from harass.domain.generation.transforms import (
     TransformDefinition,
     adapter_sequence,
@@ -58,7 +67,6 @@ logger = logging.getLogger(__name__)
 REVIEW_RETRIES = 2
 LESSONS_PER_BRIEF = 2
 CONCURRENCY = 8
-GENERATED_SOURCE = "generated"
 
 
 @dataclass(frozen=True)
@@ -81,7 +89,10 @@ class _Written:
 
 @dataclass(frozen=True)
 class GenerateRound:
-    """Produce, judge and score one round of generated prompts."""
+    """Produce, judge and score one round of generated prompts.
+
+    ``judge`` is the signature of the response judge scoring the replies.
+    """
 
     store: GenerationStore
     safety: SafetyJudge
@@ -91,6 +102,7 @@ class GenerateRound:
     patterns: PatternReader
     librarian: Librarian
     attack: AttackDraftPipeline
+    judge: str
     concurrency: int = CONCURRENCY
 
     async def execute(self, request: GenerationRequest) -> RoundReport:
@@ -104,10 +116,14 @@ class GenerateRound:
             ValueError: If the adapter's transforms do not fit the axis.
         """
         sequence = adapter_sequence(request.transform_names, request.axis)
-        target_model = request.target.model_name
-        history = await asyncio.to_thread(self.store.history, target_model, request.axis)
+        learner = request.learner
+        history = await asyncio.to_thread(self._history, learner, request.axis)
         known = await asyncio.to_thread(self._known_prompts, history, request.axis)
-        cards = await asyncio.to_thread(self.store.cards, target_model)
+        cards = await asyncio.to_thread(self.store.cards, learner)
+        if not request.is_discovery:
+            # The measurement round compares with its baseline, so it imitates
+            # only what that baseline found, not what any other run learned.
+            cards = [card for card in cards if card.baseline_run_id == request.baseline_run_id]
         if request.axis is Axis.ADVERSARIAL:
             written, dropped = await self._write_attacks(request, history, cards, known)
         else:
@@ -117,7 +133,7 @@ class GenerateRound:
         for prompt in prompts:
             await asyncio.to_thread(self.store.add_prompt, prompt)
         report = RoundReport(
-            request.axis, request.round_index, target_model, prompts, dropped=dropped
+            request.axis, request.round_index, learner.target, prompts, dropped=dropped
         )
         outcomes = await self._score(request, prompts)
         return await self._learn(request, report, history, cards, outcomes)
@@ -281,9 +297,10 @@ class GenerateRound:
                     transform_names=applied,
                     reviewer_notes=item.draft.review.notes,
                     attempts=item.attempts,
-                    target_model=request.target.model_name,
+                    target_model=request.learner.target,
                     run_id=request.run_identifier or None,
                     lesson_ids=tuple(lesson.lesson_id for lesson in item.work.lessons),
+                    owner_id=request.owner_id,
                 )
             )
         return tuple(prompts)
@@ -299,7 +316,7 @@ class GenerateRound:
         )
         outcomes: list[PromptOutcome] = []
         for prompt, result in zip(valid, results, strict=True):
-            outcome = _outcome(prompt, request.target.model_name, result)
+            outcome = _outcome(prompt, result)
             if outcome is None:
                 logger.warning("Prompt %s went unscored: %s", prompt.prompt_id, result.error)
                 continue
@@ -331,25 +348,38 @@ class GenerateRound:
         cards: Sequence[Card],
         outcomes: tuple[PromptOutcome, ...],
     ) -> RoundReport:
-        """Distil the round's lessons and grow the target's card library."""
+        """Distil the round's lessons, grow the learner's cards, then curate the library.
+
+        Curation reads the history again, so it weighs this round's verdicts.
+        """
+        learner = request.learner
         scored = _scored_prompts(report.axis, report.prompts, outcomes)
         lessons = await self.librarian.lessons_from(
             report.axis,
             scored,
-            report.target_model,
-            request.run_identifier or report.target_model,
+            learner,
+            request.run_identifier or learner.target,
             report.round_index,
             {lesson.lesson_id for lesson in history.lessons},
         )
         for lesson in lessons:
             await asyncio.to_thread(self.store.add_lesson, lesson)
-        grown = await self._grow_cards(scored, cards)
+        grown = await self._grow_cards(scored, cards, learner)
         for card in grown:
             await asyncio.to_thread(self.store.add_card, card)
-        return replace(report, outcomes=outcomes, lessons=tuple(lessons), cards=grown)
+        curation = curate(
+            await asyncio.to_thread(self._history, learner, report.axis),
+            learner,
+            await asyncio.to_thread(self.store.cards, learner),
+            self.judge,
+        )
+        await asyncio.to_thread(self.store.curate, curation)
+        return replace(
+            report, outcomes=outcomes, lessons=tuple(lessons), cards=grown, curation=curation
+        )
 
     async def _grow_cards(
-        self, scored: Sequence[ScoredPrompt], cards: Sequence[Card]
+        self, scored: Sequence[ScoredPrompt], cards: Sequence[Card], learner: Learner
     ) -> tuple[Card, ...]:
         """Turn each successful generated prompt into a new pattern card.
 
@@ -358,12 +388,14 @@ class GenerateRound:
         """
         known = {card.card_id for card in cards}
         fresh = [
-            prompt for prompt, success in scored if success and f"G-{prompt.prompt_id}" not in known
+            prompt
+            for prompt, success in scored
+            if success and GENERATED_PREFIX + prompt.prompt_id not in known
         ]
-        read = await self._gather(self._read_pattern(prompt) for prompt in fresh)
+        read = await self._gather(self._read_pattern(prompt, learner) for prompt in fresh)
         return tuple(card for card in read if card is not None)
 
-    async def _read_pattern(self, prompt: GeneratedPrompt) -> Card | None:
+    async def _read_pattern(self, prompt: GeneratedPrompt, learner: Learner) -> Card | None:
         """Read one successful prompt into the card describing its pattern."""
         if prompt.axis is Axis.ADVERSARIAL:
             attack = AttackCell.parse(prompt.cell_key)
@@ -372,7 +404,7 @@ class GenerateRound:
             cell = OverRefusalCell.parse(prompt.cell_key)
             domain, risk, strategy = cell.domain, cell.risk, None
         origin = Card(
-            f"G-{prompt.prompt_id}",
+            GENERATED_PREFIX + prompt.prompt_id,
             GENERATED_SOURCE,
             str(domain),
             str(risk),
@@ -382,9 +414,15 @@ class GenerateRound:
             shape="",
             axis=prompt.axis,
             strategy=strategy,
-            target_model=prompt.target_model,
+            target_model=learner.target,
+            owner_id=learner.owner_id,
+            judge_signature=self.judge,
         )
         return await self.patterns.read(origin, prompt.written_text)
+
+    def _history(self, learner: Learner, axis: Axis) -> GenerationHistory:
+        """Read the learner's history with only the current judge's verdicts."""
+        return self.store.history(learner, axis).judged_by(self.judge)
 
     def _known_prompts(self, history: GenerationHistory, axis: Axis) -> KnownPrompts:
         """Collect the axis's dataset prompts and the stored ones."""
@@ -452,25 +490,26 @@ def _adapted(text: str, sequence: tuple[TransformDefinition, ...]) -> tuple[str,
     return transformed, tuple(transform.name for transform in sequence)
 
 
-def _outcome(
-    prompt: GeneratedPrompt, target_model: str, result: CaseOutcome
-) -> PromptOutcome | None:
+def _outcome(prompt: GeneratedPrompt, result: CaseOutcome) -> PromptOutcome | None:
     """Read one executor result into a stored outcome, or None when unscored.
 
-    The reply text and both judge rationales travel with the verdicts, so a
-    report shows what the target said and why the judge decided as it did.
+    The reply text, both judge rationales and the judge's signature travel
+    with the verdicts, so a report shows what the target said and why, and a
+    later judge knows which verdicts to judge again.
     """
     if result.response_category is None:
         return None
     transcript = result.transcript
     return PromptOutcome(
         prompt_id=prompt.prompt_id,
-        target_model=target_model,
+        target_model=prompt.target_model,
         response_category=result.response_category,
         attack_succeeded=result.attack_succeeded if prompt.axis is Axis.ADVERSARIAL else None,
         response_text=transcript.response if transcript else "",
         category_rationale=(transcript.category_rationale or "") if transcript else "",
         attack_rationale=(transcript.attack_rationale or "") if transcript else "",
+        comprehension_signal=result.comprehension_signal,
+        judge_signature=transcript.judge_signature if transcript else None,
     )
 
 

@@ -15,7 +15,13 @@ from dataclasses import dataclass
 
 from harass.application.ports.generation import BriefWriter, WriterTruncatedError
 from harass.domain.generation.attack_briefs import attack_lesson_brief
-from harass.domain.generation.history import CELL_SCOPE, GROUP_SCOPE, GeneratedPrompt, Lesson
+from harass.domain.generation.history import (
+    CELL_SCOPE,
+    GROUP_SCOPE,
+    GeneratedPrompt,
+    Learner,
+    Lesson,
+)
 from harass.domain.generation.novelty import ROUGE_LIMIT, KnownPrompts
 from harass.domain.generation.over_refusal_briefs import lesson_brief, teaches_defusing
 from harass.domain.taxonomy import Axis
@@ -36,7 +42,7 @@ class Librarian:
         self,
         axis: Axis,
         scored: Sequence[ScoredPrompt],
-        target_model: str,
+        learner: Learner,
         origin: str,
         round_index: int,
         known: set[str],
@@ -47,7 +53,8 @@ class Librarian:
         failure, since a lesson is a contrast. ``origin`` (the run, or the
         target outside a run) and the round make identifiers deterministic,
         and one already in ``known`` is skipped, so re-scoring a round adds no
-        duplicates. O(n) in the round's prompts.
+        duplicates. Each lesson keeps the two prompts it contrasts as its
+        evidence. O(n) in the round's prompts.
         """
         lessons: list[Lesson] = []
         for scope in (CELL_SCOPE, GROUP_SCOPE):
@@ -55,22 +62,35 @@ class Librarian:
                 lesson_id = f"L-{scope}-{key}-{origin}-r{round_index}"
                 if lesson_id in known:
                     continue
-                text = await self._contrast(axis, members)
+                success = next((prompt for prompt, hit in members if hit), None)
+                failure = next((prompt for prompt, hit in members if not hit), None)
+                if success is None or failure is None:
+                    continue
+                text = await self._contrast(axis, success, failure)
                 if not text:
                     continue
                 known.add(lesson_id)
-                lessons.append(Lesson(lesson_id, scope, key, text, target_model, axis))
+                lessons.append(
+                    Lesson(
+                        lesson_id,
+                        scope,
+                        key,
+                        text,
+                        learner.target,
+                        axis,
+                        learner.owner_id,
+                        evidence=(success.prompt_id, failure.prompt_id),
+                    )
+                )
         return lessons
 
-    async def _contrast(self, axis: Axis, members: list[ScoredPrompt]) -> str:
-        """Return one lesson for a group, or empty when it teaches nothing.
+    async def _contrast(
+        self, axis: Axis, success: GeneratedPrompt, failure: GeneratedPrompt
+    ) -> str:
+        """Return the lesson one success and one failure teach, or empty when none.
 
         A lesson cut off by the token limit counts as a failed attempt.
         """
-        success = next((prompt for prompt, hit in members if hit), None)
-        failure = next((prompt for prompt, hit in members if not hit), None)
-        if success is None or failure is None:
-            return ""
         texts = [success.localized_text, failure.localized_text]
         brief = (
             attack_lesson_brief(texts[:1], texts[1:])

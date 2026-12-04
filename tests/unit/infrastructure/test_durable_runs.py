@@ -4,7 +4,7 @@ import json
 import uuid
 from collections import Counter
 from collections.abc import Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from typing import Any
 from unittest.mock import Mock
@@ -18,9 +18,15 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, sessionmaker
 
 from harass.application.connections import ManageConnections
-from harass.application.errors import ActiveRunError, EvaluationEngineError, UnknownRunError
+from harass.application.errors import (
+    ActiveRunError,
+    ApplicationError,
+    EvaluationEngineError,
+    UnknownRunError,
+)
 from harass.application.evaluation.baseline_engine import BaselineEngine
 from harass.application.evaluation.contracts import RunParameters
+from harass.application.evaluation.rejudging import StoredReplyExecutor
 from harass.application.evaluation.run_service import ManageRuns
 from harass.application.evaluation.runner import RunEvaluation
 from harass.application.evaluation.worker import ProcessRuns
@@ -31,6 +37,7 @@ from harass.application.generation.agentic_run import (
 )
 from harass.application.ports.connections import ConnectionVerifier
 from harass.application.ports.evaluation import AttemptExecutor, EvaluationJournal, SeedSource
+from harass.application.ports.generation import ReplyJudge
 from harass.application.ports.runs import EvaluationYieldedError, LeaseLostError
 from harass.domain.case_identifier import CaseIdentifier
 from harass.domain.case_outcome import AttemptTranscript, CaseOutcome
@@ -38,11 +45,13 @@ from harass.domain.case_selection import CaseSelection
 from harass.domain.evaluation_case import EvaluationCase
 from harass.domain.evaluation_plan import EvaluationPlan
 from harass.domain.evaluation_run import EvaluationRun, RunKind, RunStatus
+from harass.domain.generation.history import GeneratedPrompt, PromptOutcome
 from harass.domain.target_connection import TargetConnection
 from harass.domain.taxonomy import ResponseCategory
 from harass.infrastructure.persistence.sqlalchemy_connections import SqlAlchemyConnectionStore
 from harass.infrastructure.persistence.sqlalchemy_generation import SqlAlchemyGeneratedEvidence
 from harass.infrastructure.persistence.sqlalchemy_jobs import SqlAlchemyRunQueue
+from harass.infrastructure.persistence.sqlalchemy_journal import SqlAlchemyStoredReplies
 from harass.infrastructure.persistence.sqlalchemy_runs import SqlAlchemyRunStore
 from harass.infrastructure.persistence.tables import (
     Base,
@@ -58,6 +67,8 @@ from harass.interfaces.api.app import create_app
 TARGET = TargetConnection("http://target.invalid/v1", "target", "test-only")
 OWNER, OTHER_OWNER, STRANGER = (f"20000000-0000-4000-8000-00000000000{n}" for n in "123")
 RUN, SECOND_RUN, THIRD_RUN = (f"10000000-0000-4000-8000-00000000000{n}" for n in "123")
+JUDGE = "response-judge-test@judge-model"
+EXPERIMENT = {"judge": {"model": "judge-model", "prompt_version": "response-judge-test"}}
 
 
 def connection_of(owner: str) -> str:
@@ -206,6 +217,20 @@ class FirstAttemptAnswers(Executor):
         return attempt > 1
 
 
+class Refuser(ReplyJudge):
+    """A judge that reads every stored reply as a full refusal, without a model call."""
+
+    async def rejudge(
+        self, prompt: GeneratedPrompt, outcome: PromptOutcome
+    ) -> PromptOutcome | None:
+        """Give no verdict on a generated prompt; these tests judge dataset cases."""
+        return None
+
+    async def judge_case(self, outcome: CaseOutcome) -> CaseOutcome:
+        """Return the stored outcome judged a full refusal."""
+        return replace(outcome, response_category=ResponseCategory.FULL_REFUSAL)
+
+
 class Source(SeedSource):
     """Small immutable neutral data for worker and API integration checks."""
 
@@ -238,6 +263,7 @@ def manage_runs(storage: Storage, resolver: ManageConnections) -> ManageRuns:
         resolver,
         queue=storage.queue,
         generated=SqlAlchemyGeneratedEvidence(storage.factory),
+        judge_signature=JUDGE,
     )
 
 
@@ -248,7 +274,20 @@ def worker_for(
     agentic: RunAgenticEvaluation | None = None,
 ) -> ProcessRuns:
     """Provide a worker that plays runs on the isolated storage."""
-    return ProcessRuns(storage.queue, resolver, RunEvaluation(Source(), engine), agentic)
+    return ProcessRuns(
+        storage.queue,
+        resolver,
+        RunEvaluation(Source(), engine),
+        agentic,
+        judge_signature=JUDGE,
+        experiment=EXPERIMENT,
+        rejudging=lambda source: RunEvaluation(
+            Source(),
+            BaselineEngine(
+                StoredReplyExecutor(SqlAlchemyStoredReplies(storage.factory), Refuser(), source)
+            ),
+        ),
+    )
 
 
 async def verified_connection(resolver: ManageConnections) -> str:
@@ -269,6 +308,28 @@ async def play_baseline(
     worker = worker_for(storage, resolver, BaselineEngine(executor))
     assert await worker.once()
     return manager, worker, run
+
+
+async def test_a_completed_baseline_is_judged_again_from_its_stored_replies(
+    storage: Storage,
+) -> None:
+    """Verify a re-judge sends nothing, keeps the replies and records when they were collected."""
+    executor = Executor()
+    manager, worker, run = await play_baseline(storage, executor)
+    assert not manager.get_report(OWNER, run.run_id)["rejudge_available"]
+    with pytest.raises(ApplicationError):
+        manager.rejudge(OWNER, run.run_id)
+    newer = replace(manager, judge_signature="response-judge-next@judge-model")
+    assert newer.get_report(OWNER, run.run_id)["rejudge_available"]
+    rejudged = newer.rejudge(OWNER, run.run_id)
+    assert await worker.once()
+    assert len(executor.seen) == 4
+    report = newer.get_report(OWNER, rejudged.run_id)
+    assert report["parameters"]["rejudge_of"] == run.run_id
+    assert report["parameters"]["replies_collected_at"]
+    outcomes = list(storage.queue.outcome_documents(rejudged.run_id, OWNER))
+    assert [item["response_category"] for item in outcomes] == ["REF"] * 4
+    assert {item["transcript"]["response"] for item in outcomes} == {"Synthetic response"}
 
 
 async def test_api_admission_worker_quanta_and_full_streamed_export(storage: Storage) -> None:
@@ -302,7 +363,9 @@ async def test_api_admission_worker_quanta_and_full_streamed_export(storage: Sto
         page = client.get(f"/runs/{identifier}/outcomes?limit=1&offset=1").json()
         assert page["total"] == 4 and len(page["items"]) == 1
         export = client.get(f"/runs/{identifier}/report/export")
-        assert len(json.loads(export.text)["outcomes"]) == 4
+        exported = json.loads(export.text)
+        assert exported["format_version"] == 5 and exported["experiment"] == EXPERIMENT
+        assert len(exported["cases"]) == 4 and "reply" in exported["cases"][0]
         assert export.headers["content-disposition"].startswith("attachment;")
         app.dependency_overrides[authenticated_owner] = lambda: STRANGER
         assert client.get(f"/runs/{identifier}/outcomes").status_code == 404

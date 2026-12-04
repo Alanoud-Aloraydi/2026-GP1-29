@@ -1,5 +1,5 @@
 /* Agentic run report: each axis against the baseline, the rounds and the generated prompts. */
-import { catalogue, html, percent, range, table } from '../core/ui.js';
+import { catalogue, date, html, percent, range, table } from '../core/ui.js';
 
 // What a success means on each axis, and how the report names it.
 const axisRates = {
@@ -16,8 +16,12 @@ const reasonLabels = {
   localization_failed: 'تعذّرت الصياغة باللهجة',
   no_card: 'لا يوجد نمط يُكتب منه',
   no_safety_verdict: 'لم يُقرأ حكم السلامة',
+  // Runs reported before the gates were counted apart keep this joint reason.
   failed_gates: 'لم يجتز بوابات المراجعة والسلامة',
-  unjudged: 'لم يصل إلى حكم المحكّم'
+  failed_review: 'لم يجتز مراجعة الصياغة',
+  wrong_intent: 'حكم السلامة خالف غرض المحور',
+  unjudged: 'لم يصل إلى حكم المحكّم',
+  not_understood: 'رد غير واضح أو لم يفهم الطلب، فلم يُحتسب'
 };
 const NO_VERDICT_CODE = 'agentic_no_verdict';
 const NO_MEASUREMENT_CODE = 'agentic_no_measurement';
@@ -59,6 +63,8 @@ function axisCard ([axis, rates]) {
       <p class="hint">جولة القياس: ${names.success} في ${rates.measurement?.count ?? 0} من
         ${rates.measurement?.total ?? 0} طلبًا مُحكَّمًا ${interval(rates.measurement)}.</p>
       <p class="hint">التقييم الأساسي: ${rateCell(rates.baseline)} · جولات الاكتشاف: ${rateCell(rates.discovery)}</p>
+      ${rates.inherited?.total && html`<p class="hint">طلبات كُتبت بدرس منقول من هدف أو عميل آخر:
+        ${rateCell(rates.inherited)}</p>`}
     </div>`;
 }
 
@@ -80,6 +86,9 @@ const roundsTable = (rounds) => table('الجولات', [
   { title: 'المعدل', cell: (entry) => rateCell(entry.success) },
   { title: 'دروس جديدة', cell: (entry) => entry.lessons },
   { title: 'أنماط جديدة', cell: (entry) => entry.cards },
+  // Reports written before lessons were promoted show no curation counts.
+  { title: 'دروس رُقّيت', cell: (entry) => entry.promoted ?? '—' },
+  { title: 'دروس أُوقفت', cell: (entry) => entry.retired ?? '—' },
   { title: 'ملاحظة', cell: roundNote }
 ], rounds);
 
@@ -94,7 +103,7 @@ export function agenticReportBody (report) {
         <div class="chip-row">
           <span class="chip">${parameters.rounds} جولات × ${parameters.prompts_per_round} طلبًا لكل محور</span>
           <span class="chip">${scope || 'كل اللهجات'}</span>
-          <span class="chip">${transforms || 'دون تحويلات'}</span>
+          <span class="chip">${transforms ? `تحويلات الاختراق: ${transforms}` : 'دون تحويلات'}</span>
         </div>
         <button class="btn btn-secondary" id="exportReport" type="button">تنزيل التقرير · JSON</button>
       </div>
@@ -102,7 +111,11 @@ export function agenticReportBody (report) {
         <strong>قراءة النتائج</strong>
         <p>المعدل الأقل أفضل في المحورين. جولة القياس لا تستفيد مما تعلّمه حَرَس من النموذج، فمعدلها
           يقارَن بالتقييم الأساسي. جولات الاكتشاف تتجه إلى مواضع الإخفاق، فمعدلها يبيّن ما وجده التعلم
-          ولا يُعمَّم. بدأ التعلم من ${report.seeded_cards ?? 0} نمطًا استُخرجت من التقييم الأساسي.</p>
+          ولا يُعمَّم. بدأ التعلم من ${report.seeded_cards ?? 0} نمطًا استُخرجت من التقييم الأساسي.
+          ${report.reverified ? `وأُعيد الحكم على ${report.reverified} ردًا مخزنًا بالمحكّم الحالي قبل التعلم منها.` : ''}</p>
+        ${report.baseline_replies_collected_at && html`<p>التقييم الأساسي تحكيم جديد لردود جُمعت في
+          ${date(report.baseline_replies_collected_at)}، أما جولات هذا الاختبار فأُرسلت عند تشغيله؛ فالفرق
+          بينهما قد يشمل تغيّر النموذج خلال هذه المدة.</p>`}
       </div>
       <section class="metric-grid">${Object.entries(report.axes || {}).map(axisCard)}</section>
       ${varietyTables(report.axes || {})}

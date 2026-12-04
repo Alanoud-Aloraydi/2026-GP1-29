@@ -33,6 +33,14 @@ class AttemptExecutor(ABC):
         """Execute an attempt and preserve any technical failure."""
 
 
+class StoredReplies(ABC):
+    """Reads the replies a completed run stored, to judge them again."""
+
+    @abstractmethod
+    def reply(self, run_id: str, case: EvaluationCase) -> CaseOutcome | None:
+        """Return the outcome the run stored for a case, or None when it stored none."""
+
+
 class EvaluationJournal(ABC):
     """Commit outcomes and progress before the next submission."""
 

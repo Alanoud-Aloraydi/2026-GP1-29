@@ -31,6 +31,14 @@ class UserResponse(BaseModel):
     email_verified: bool = False
     role: UserRole = UserRole.USER
     created_at: datetime | None = None
+    shares_learning: bool = False
+
+
+class LearningSharingRequest(BaseModel):
+    """Whether the account gives and receives the generator's platform lessons."""
+
+    model_config = ConfigDict(extra="forbid")
+    shares_learning: bool
 
 
 class ProfileUpdateRequest(BaseModel):
@@ -58,6 +66,7 @@ def public_user(user: User) -> UserResponse:
         email_verified=user.email_verified,
         role=user.role,
         created_at=user.created_at,
+        shares_learning=user.shares_learning,
     )
 
 

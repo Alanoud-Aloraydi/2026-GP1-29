@@ -71,6 +71,17 @@ class SqlAlchemyAuthenticationStore(AuthenticationStore):
             )
         return changed is not None
 
+    def set_learning_sharing(self, user_id: str, shares: bool) -> bool:
+        """Record whether an account shares learning; false when it is missing."""
+        with self.factory() as database, database.begin():
+            changed = database.scalar(
+                update(UserRow)
+                .where(UserRow.user_id == user_id)
+                .values(shares_learning=shares)
+                .returning(UserRow.user_id)
+            )
+        return changed is not None
+
     def set_password(self, user_id: str, new_hash: str) -> bool:
         """Replace a password and revoke every session of the account."""
         with self.factory() as database, database.begin():
@@ -192,6 +203,7 @@ def _user(row: UserRow | None) -> User | None:
             row.email_verified,
             UserRole(row.role),
             utc_timestamp(row.created_at),
+            row.shares_learning,
         )
         if row
         else None

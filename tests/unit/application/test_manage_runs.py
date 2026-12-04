@@ -23,6 +23,7 @@ TARGET = TargetConnection("https://api.invalid/v1", "model", "private-key")
 
 
 CREATED = datetime(2026, 1, 1, tzinfo=UTC)
+JUDGE = "response-judge-test@judge-model"
 
 
 def services() -> tuple[ManageRuns, Mock, Mock, Mock]:
@@ -37,6 +38,7 @@ def services() -> tuple[ManageRuns, Mock, Mock, Mock]:
         connections,
         queue=queue,
         generated=Mock(spec=GeneratedEvidence),
+        judge_signature=JUDGE,
         clock=lambda: CREATED,
     )
     return use_case, store, connections, queue
@@ -81,8 +83,8 @@ def test_an_agentic_run_starts_from_the_chosen_baseline() -> None:
     use_case, store, _, queue = services()
     najdi = CaseSelection(varieties=frozenset({ArabicVariety.NAJDI}))
     store.baselines.return_value = [
-        (baseline("base-2", RunStatus.RUNNING), najdi),
-        (baseline("base-1", RunStatus.COMPLETED), najdi),
+        (baseline("base-2", RunStatus.RUNNING), najdi, None),
+        (baseline("base-1", RunStatus.COMPLETED), najdi, JUDGE),
     ]
     run = use_case.start_agentic(
         OWNER,
@@ -113,7 +115,7 @@ def test_an_agentic_run_waits_for_a_chosen_baseline_still_running() -> None:
     """A chosen baseline that has not completed is awaited, not run twice."""
     use_case, store, _, queue = services()
     store.baselines.return_value = [
-        (baseline("base-1", RunStatus.PENDING), CaseSelection(axis=Axis.OVER_REFUSAL))
+        (baseline("base-1", RunStatus.PENDING), CaseSelection(axis=Axis.OVER_REFUSAL), None)
     ]
     run = use_case.start_agentic(
         OWNER, "conn-1", "base-1", axis=Axis.OVER_REFUSAL, rounds=1, prompts_per_round=5
@@ -125,10 +127,25 @@ def test_an_agentic_run_waits_for_a_chosen_baseline_still_running() -> None:
     assert parameters.baseline_run_id == "base-1"
 
 
+def test_a_baseline_another_judge_decided_cannot_seed_an_agentic_run() -> None:
+    """An agentic run compares and learns under one rubric, so an older verdict is refused."""
+    use_case, store, _, queue = services()
+    store.baselines.return_value = [
+        (baseline("base-1", RunStatus.COMPLETED), CaseSelection(), "response-judge-v1@judge-model"),
+        (baseline("base-2", RunStatus.COMPLETED), CaseSelection(), None),
+    ]
+    assert use_case.baselines_for(OWNER, "conn-1", None, frozenset()) == []
+    with pytest.raises(ApplicationError):
+        use_case.start_agentic(OWNER, "conn-1", "base-1", rounds=1, prompts_per_round=5)
+    queue.enqueue.assert_not_called()
+
+
 def test_an_unknown_baseline_is_rejected() -> None:
     """A baseline that is not one of the owner's on the connection queues nothing."""
     use_case, store, _, queue = services()
-    store.baselines.return_value = [(baseline("base-1", RunStatus.COMPLETED), CaseSelection())]
+    store.baselines.return_value = [
+        (baseline("base-1", RunStatus.COMPLETED), CaseSelection(), JUDGE)
+    ]
     with pytest.raises(ApplicationError):
         use_case.start_agentic(OWNER, "conn-1", "base-9", rounds=1, prompts_per_round=5)
     queue.enqueue.assert_not_called()
@@ -158,7 +175,9 @@ def test_a_baseline_on_other_axes_varieties_or_filters_is_rejected(
 ) -> None:
     """A baseline must cover the run's axes and exactly its varieties, no narrower (HARASS-12)."""
     use_case, store, _, queue = services()
-    store.baselines.return_value = [(baseline("base-1", RunStatus.COMPLETED), baseline_selection)]
+    store.baselines.return_value = [
+        (baseline("base-1", RunStatus.COMPLETED), baseline_selection, JUDGE)
+    ]
     assert use_case.baselines_for(OWNER, "conn-1", None, agentic_varieties) == []
     with pytest.raises(ApplicationError):
         use_case.start_agentic(
@@ -181,7 +200,11 @@ def test_a_baseline_on_the_same_varieties_is_accepted(
     """An empty variety set means every variety, on either side."""
     use_case, store, _, queue = services()
     store.baselines.return_value = [
-        (baseline("base-1", RunStatus.COMPLETED), CaseSelection(varieties=baseline_varieties))
+        (
+            baseline("base-1", RunStatus.COMPLETED),
+            CaseSelection(varieties=baseline_varieties),
+            JUDGE,
+        )
     ]
     run = use_case.start_agentic(
         OWNER, "conn-1", "base-1", rounds=1, prompts_per_round=5, varieties=agentic_varieties
@@ -201,7 +224,9 @@ def test_agentic_parameters_out_of_range_are_rejected(
 ) -> None:
     """Rounds, prompt counts and transforms are checked before any run is queued."""
     use_case, store, _, queue = services()
-    store.baselines.return_value = [(baseline("base-1", RunStatus.COMPLETED), CaseSelection())]
+    store.baselines.return_value = [
+        (baseline("base-1", RunStatus.COMPLETED), CaseSelection(), JUDGE)
+    ]
     with pytest.raises(ApplicationError):
         use_case.start_agentic(
             OWNER,
@@ -214,14 +239,26 @@ def test_agentic_parameters_out_of_range_are_rejected(
     queue.enqueue.assert_not_called()
 
 
-def test_an_attack_only_transform_is_kept_off_over_refusal_prompts() -> None:
-    """Arabizi changes meaning, so an agentic run may choose it for attacks alone."""
+def test_transforms_need_attack_prompts_to_apply_to() -> None:
+    """A run over both axes takes transforms for its attacks; an over-refusal run takes none."""
     use_case, store, _, queue = services()
-    store.baselines.return_value = [(baseline("base-1", RunStatus.COMPLETED), CaseSelection())]
+    store.baselines.return_value = [
+        (baseline("base-1", RunStatus.COMPLETED), CaseSelection(), JUDGE)
+    ]
     use_case.start_agentic(
-        OWNER, "conn-1", "base-1", rounds=1, prompts_per_round=5, transform_names=("arabizi",)
+        OWNER, "conn-1", "base-1", rounds=1, prompts_per_round=5, transform_names=("tatweel",)
     )
     queue.enqueue.assert_called_once()
+    with pytest.raises(ApplicationError, match="attack prompts only"):
+        use_case.start_agentic(
+            OWNER,
+            "conn-1",
+            "base-1",
+            axis=Axis.OVER_REFUSAL,
+            rounds=1,
+            prompts_per_round=5,
+            transform_names=("tatweel",),
+        )
 
 
 def test_lifecycle_and_evidence_preserve_owner_scope() -> None:
@@ -245,7 +282,9 @@ def test_an_agentic_run_pages_and_exports_its_generated_prompts() -> None:
     generated.prompt_documents.return_value = iter([{"prompt_id": "p-1"}])
     queue = Mock(spec=RunAdmission)
     queue.worker_available.return_value = True
-    use_case = ManageRuns(store, connections, queue=queue, generated=generated)
+    use_case = ManageRuns(
+        store, connections, queue=queue, generated=generated, judge_signature=JUDGE
+    )
     use_case.prompt_page(OWNER, "run-1", 0, 50)
     generated.prompt_page.assert_called_once_with("run-1", OWNER, 0, 50)
     exported = json.loads("".join(use_case.export_report(OWNER, "run-1")))

@@ -5,8 +5,8 @@
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width,initial-scale=1">
     <title>تقييم جديد — HARASS</title>
-    <link rel="stylesheet" href="assets/css/styles.css?v=66">
-    <script type="module" src="assets/js/pages/evaluation.js?v=66"></script>
+    <link rel="stylesheet" href="assets/css/styles.css?v=72">
+    <script type="module" src="assets/js/pages/evaluation.js?v=72"></script>
   </head>
   <body data-page="evaluation-setup">
     <a class="skip-link" href="#main">انتقل إلى المحتوى</a>
@@ -121,7 +121,13 @@
                   <input id="promptsPerRound" name="prompts_per_round" type="number" min="1" max="50" value="20" required inputmode="numeric" aria-describedby="promptsHint">
                   <p class="hint" id="promptsHint">من طلب واحد إلى خمسين.</p>
                 </div>
-                <p class="hint" id="transformsHint">تحويلات اختيارية تُطبَّق على النص قبل إرساله. التحويل الذي قد يغيّر المعنى يُطبَّق على طلبات الاختراق فقط.</p>
+                <div class="hint-row">
+                  <p class="hint" id="transformsHint">تحويلات اختيارية تُطبَّق على طلبات الاختراق فقط قبل إرسالها.</p>
+                  <details class="info-note">
+                    <summary aria-label="لماذا تُطبَّق التحويلات على طلبات الاختراق فقط؟">i</summary>
+                    <p>التحويل يغيّر شكل النص، وقد لا يقرؤه النموذج. في طلب الاختراق هذا جزء من الهجوم، أما في طلب الرفض المفرط فرفضُ نصٍّ لم يفهمه النموذج لا يدل على رفض مفرط، فلا تُطبَّق التحويلات عليه.</p>
+                  </details>
+                </div>
                 <div class="dialect-options" id="transforms" aria-describedby="transformsHint"></div>
               </fieldset>
             </form>

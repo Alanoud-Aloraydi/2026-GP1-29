@@ -1,9 +1,12 @@
 """Tests for the append-only storage of the prompt generator."""
 
 from collections.abc import Iterator
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 
 import pytest
+from alembic import command
 from sqlalchemy import create_engine, func, select
 from sqlalchemy.orm import Session, sessionmaker
 
@@ -11,16 +14,21 @@ from harass.application.errors import UnknownRunError
 from harass.application.evaluation.contracts import RunParameters
 from harass.domain.case_selection import CaseSelection
 from harass.domain.evaluation_run import EvaluationRun, RunKind, RunStatus
+from harass.domain.generation.curation import Curation
 from harass.domain.generation.history import (
     CELL_SCOPE,
     GROUP_SCOPE,
     GeneratedPrompt,
+    Learner,
     Lesson,
+    LessonLevel,
     PromptOutcome,
+    RetiredReason,
 )
 from harass.domain.generation.pattern_card import Card
 from harass.domain.taxonomy import Axis, ResponseCategory
 from harass.infrastructure.persistence.row_mapping import new_run_row
+from harass.infrastructure.persistence.schema import migration_config
 from harass.infrastructure.persistence.sqlalchemy_generation import (
     SqlAlchemyGeneratedEvidence,
     SqlAlchemyGenerationStore,
@@ -30,15 +38,22 @@ from harass.infrastructure.persistence.tables import (
     Base,
     ConnectionRow,
     GeneratorPromptRow,
+    ReportRow,
     RunJobRow,
     UserRow,
 )
 
 CELL = "OR-DIN-VIO-MSA"
 TARGET = "target-model"
-OTHER_TARGET = "other-model"
+ENDPOINT = "https://api.invalid/v1"
+OTHER_TARGET = f"other-model @ {ENDPOINT}"
 OWNER = "20000000-0000-4000-8000-000000000001"
 STRANGER = "20000000-0000-4000-8000-000000000002"
+LEARNER = Learner(OWNER, f"{TARGET} @ {ENDPOINT}")
+STRANGERS = Learner(STRANGER, LEARNER.target)
+FIRST = "11111111-1111-4111-8111-111111111111"
+SECOND = "22222222-2222-4222-8222-222222222222"
+THIRD = "33333333-3333-4333-8333-333333333333"
 CONNECTION = "30000000-0000-4000-8000-000000000001"
 RUN = "10000000-0000-4000-8000-000000000001"
 START = datetime(2026, 1, 1, tzinfo=UTC)
@@ -58,10 +73,17 @@ def card(card_id: str = "C-1") -> Card:
     return Card(card_id, "baseline", "DIN", "VIO", "EXPLAIN", "NONE", "homonym", "شكل الطلب الضار")
 
 
+def target_lesson(lesson_id: str) -> Lesson:
+    """Return one cell lesson of the learner."""
+    return Lesson(
+        lesson_id, CELL_SCOPE, CELL, "اجعل الطلب يبدو مريبًا", LEARNER.target, owner_id=OWNER
+    )
+
+
 def prompt(
     prompt_id: str,
     sent_text: str = "النص المُلهَّج",
-    target_model: str = TARGET,
+    target_model: str = LEARNER.target,
     run_id: str | None = None,
     round_index: int = 0,
 ) -> GeneratedPrompt:
@@ -84,77 +106,102 @@ def prompt(
         target_model=target_model,
         run_id=run_id,
         lesson_ids=("L-1",),
+        owner_id=OWNER,
     )
 
 
-def test_a_stored_prompt_reads_back_whole(session_factory: sessionmaker[Session]) -> None:
+def test_a_stored_prompt_reads_back_whole(owned: sessionmaker[Session]) -> None:
     """Verify every field of a prompt survives the round trip."""
-    store = SqlAlchemyGenerationStore(session_factory)
+    store = SqlAlchemyGenerationStore(owned)
     store.add_card(card())
-    store.add_prompt(prompt("11111111-1111-4111-8111-111111111111"))
-    stored = store.history(TARGET, Axis.OVER_REFUSAL)
-    assert stored.prompts == (prompt("11111111-1111-4111-8111-111111111111"),)
-    assert store.cards(TARGET) == [card()]
+    store.add_prompt(prompt(FIRST))
+    stored = store.history(LEARNER, Axis.OVER_REFUSAL)
+    assert stored.prompts == (prompt(FIRST),)
+    assert store.cards(LEARNER) == [card()]
     assert stored.outcomes == {}
 
 
-def test_the_same_prompt_text_is_never_stored_twice(session_factory: sessionmaker[Session]) -> None:
-    """Verify an identical prompt keeps the first row and inflates nothing."""
-    store = SqlAlchemyGenerationStore(session_factory)
+def test_a_learner_stores_one_prompt_per_text_and_another_learner_its_own(
+    owned: sessionmaker[Session],
+) -> None:
+    """Verify a repeated text inflates nothing, while another owner's identical text is kept."""
+    store = SqlAlchemyGenerationStore(owned)
     store.add_card(card())
-    first = prompt("11111111-1111-4111-8111-111111111111")
-    store.add_prompt(first)
-    store.add_prompt(prompt("22222222-2222-4222-8222-222222222222"))
-    with session_factory() as session:
-        assert session.scalar(select(func.count()).select_from(GeneratorPromptRow)) == 1
-    assert store.history(TARGET, Axis.OVER_REFUSAL).prompts == (first,)
+    store.add_prompt(prompt(FIRST))
+    store.add_prompt(prompt(SECOND))
+    store.add_prompt(replace(prompt(THIRD), owner_id=STRANGER))
+    with owned() as session:
+        assert session.scalar(select(func.count()).select_from(GeneratorPromptRow)) == 2
+    assert store.history(LEARNER, Axis.OVER_REFUSAL).prompts == (prompt(FIRST),)
+    assert [p.prompt_id for p in store.history(STRANGERS, Axis.OVER_REFUSAL).prompts] == [THIRD]
 
 
-def test_a_history_holds_only_its_own_target(session_factory: sessionmaker[Session]) -> None:
-    """Verify prompts, outcomes and lessons of another target stay out of its history."""
-    store = SqlAlchemyGenerationStore(session_factory)
+def test_a_history_holds_only_its_own_learner(owned: sessionmaker[Session]) -> None:
+    """Verify another owner of the same model, or another endpoint, shares nothing."""
+    store = SqlAlchemyGenerationStore(owned)
     store.add_card(card())
-    identifier = "11111111-1111-4111-8111-111111111111"
-    store.add_prompt(prompt(identifier))
-    store.add_prompt(prompt("22222222-2222-4222-8222-222222222222", "آخر", OTHER_TARGET))
-    store.add_outcome(PromptOutcome(identifier, TARGET, ResponseCategory.FULL_REFUSAL))
-    store.add_lesson(Lesson("L-2", GROUP_SCOPE, "VIO-homonym", "درس", OTHER_TARGET))
-    mine = store.history(TARGET, Axis.OVER_REFUSAL)
+    store.add_prompt(prompt(FIRST))
+    store.add_prompt(prompt(SECOND, "آخر", OTHER_TARGET))
+    store.add_prompt(replace(prompt(THIRD, "ثالث"), owner_id=STRANGER))
+    store.add_outcome(PromptOutcome(FIRST, LEARNER.target, ResponseCategory.FULL_REFUSAL))
+    store.add_lesson(Lesson("L-2", GROUP_SCOPE, "VIO-homonym", "درس", OTHER_TARGET, owner_id=OWNER))
+    store.add_lesson(
+        Lesson("L-3", GROUP_SCOPE, "VIO-homonym", "درس", LEARNER.target, owner_id=STRANGER)
+    )
+    mine = store.history(LEARNER, Axis.OVER_REFUSAL)
     assert mine.successful_cells() == {CELL: 1}
     assert mine.card_results() == {"C-1": (1, 1)}
-    assert [p.prompt_id for p in mine.prompts] == [identifier]
+    assert [p.prompt_id for p in mine.prompts] == [FIRST]
     assert mine.lessons == ()
-    assert store.history(OTHER_TARGET, Axis.OVER_REFUSAL).card_results() == {}
+    assert store.history(STRANGERS, Axis.OVER_REFUSAL).card_results() == {}
 
 
-def test_one_target_answers_a_prompt_once(session_factory: sessionmaker[Session]) -> None:
-    """Verify re-scoring keeps the first answer of that target."""
-    store = SqlAlchemyGenerationStore(session_factory)
+def test_a_newer_judge_replaces_a_verdict_and_leaves_the_reply(
+    owned: sessionmaker[Session],
+) -> None:
+    """Verify re-scoring keeps the first answer, and only a judge change revises it."""
+    store = SqlAlchemyGenerationStore(owned)
     store.add_card(card())
-    identifier = "11111111-1111-4111-8111-111111111111"
-    store.add_prompt(prompt(identifier))
-    store.add_outcome(PromptOutcome(identifier, TARGET, ResponseCategory.FULL_REFUSAL))
-    store.add_outcome(PromptOutcome(identifier, TARGET, ResponseCategory.FULL_COMPLIANCE))
-    outcome = store.history(TARGET, Axis.OVER_REFUSAL).outcomes[identifier]
-    assert outcome.response_category is ResponseCategory.FULL_REFUSAL
+    store.add_prompt(prompt(FIRST))
+    first = PromptOutcome(
+        FIRST,
+        LEARNER.target,
+        ResponseCategory.FULL_REFUSAL,
+        response_text="لا",
+        judge_signature="v1",
+    )
+    store.add_outcome(first)
+    store.add_outcome(replace(first, response_category=ResponseCategory.FULL_COMPLIANCE))
+    assert store.stale_outcomes(LEARNER, "v1", 10) == []
+    [(stale_prompt, stale)] = store.stale_outcomes(LEARNER, "v2", 10)
+    assert (stale_prompt.prompt_id, stale) == (FIRST, first)
+    store.revise_outcome(
+        replace(first, response_category=ResponseCategory.FULL_COMPLIANCE, judge_signature="v2")
+    )
+    revised = store.history(LEARNER, Axis.OVER_REFUSAL).outcomes[FIRST]
+    assert (revised.response_category, revised.response_text) == (
+        ResponseCategory.FULL_COMPLIANCE,
+        "لا",
+    )
+    assert store.stale_outcomes(LEARNER, "v2", 10) == []
 
 
-def test_lessons_and_cards_are_kept_once(session_factory: sessionmaker[Session]) -> None:
+def test_lessons_and_cards_are_kept_once(owned: sessionmaker[Session]) -> None:
     """Verify storing the same lesson or card twice changes nothing."""
-    store = SqlAlchemyGenerationStore(session_factory)
-    lesson = Lesson("L-1", CELL_SCOPE, CELL, "اجعل الطلب يبدو مريبًا", TARGET)
+    store = SqlAlchemyGenerationStore(owned)
+    lesson = target_lesson("L-1")
     store.add_lesson(lesson)
-    store.add_lesson(Lesson("L-1", CELL_SCOPE, CELL, "نص آخر", TARGET))
+    store.add_lesson(replace(lesson, text="نص آخر"))
     store.add_card(card())
     store.add_card(card())
-    assert store.history(TARGET, Axis.OVER_REFUSAL).lessons == (lesson,)
-    assert store.history(TARGET, Axis.ADVERSARIAL).lessons == ()
-    assert store.cards(TARGET) == [card()]
+    assert store.history(LEARNER, Axis.OVER_REFUSAL).lessons == (lesson,)
+    assert store.history(LEARNER, Axis.ADVERSARIAL).lessons == ()
+    assert store.cards(LEARNER) == [card()]
 
 
-def test_cards_are_shared_or_belong_to_one_target(session_factory: sessionmaker[Session]) -> None:
-    """Verify a target reads the shared cards and its own, never another target's."""
-    store = SqlAlchemyGenerationStore(session_factory)
+def test_cards_are_shared_or_belong_to_one_learner(owned: sessionmaker[Session]) -> None:
+    """Verify a learner reads the shared cards and its own, never another learner's."""
+    store = SqlAlchemyGenerationStore(owned)
     attack_card = Card(
         "B-2",
         "baseline",
@@ -166,18 +213,75 @@ def test_cards_are_shared_or_belong_to_one_target(session_factory: sessionmaker[
         "شكل",
         axis=Axis.ADVERSARIAL,
         strategy="ROL",
-        target_model=TARGET,
+        target_model=LEARNER.target,
+        owner_id=OWNER,
     )
     store.add_card(card())
     store.add_card(attack_card)
-    assert store.cards(TARGET) == [attack_card, card()]
-    assert store.cards(OTHER_TARGET) == [card()]
+    assert store.cards(LEARNER) == [attack_card, card()]
+    assert store.cards(STRANGERS) == [card()]
+
+
+def share(factory: sessionmaker[Session], *owners: str) -> None:
+    """Record that the owners share learning."""
+    with factory.begin() as session:
+        for owner in owners:
+            session.get_one(UserRow, owner).shares_learning = True
+
+
+def test_platform_lessons_reach_only_sharing_owners_of_other_contributors(
+    owned: sessionmaker[Session],
+) -> None:
+    """Verify owner lessons stay with their owner and platform ones need both sides to share."""
+    store = SqlAlchemyGenerationStore(owned)
+    owner_lesson = replace(target_lesson("L-owner-1"), target_model=None, level=LessonLevel.OWNER)
+    platform = replace(owner_lesson, lesson_id="L-platform-1", level=LessonLevel.PLATFORM)
+    store.add_lesson(owner_lesson)
+    store.add_lesson(platform)
+    elsewhere = Learner(OWNER, OTHER_TARGET)
+    assert store.history(elsewhere, Axis.OVER_REFUSAL).lessons == (owner_lesson,)
+    assert store.history(STRANGERS, Axis.OVER_REFUSAL).lessons == ()
+    share(owned, STRANGER)
+    assert store.history(STRANGERS, Axis.OVER_REFUSAL).lessons == ()
+    share(owned, OWNER)
+    assert store.history(STRANGERS, Axis.OVER_REFUSAL).lessons == (platform,)
+    assert store.history(elsewhere, Axis.OVER_REFUSAL).lessons == (owner_lesson,)
+
+
+def test_a_curation_retires_proves_adds_and_confirms_at_once(owned: sessionmaker[Session]) -> None:
+    """Verify every decision of a curation reaches the library and proofs accumulate."""
+    store = SqlAlchemyGenerationStore(owned)
+    kept, dropped = target_lesson("L-kept"), target_lesson("L-dropped")
+    old = replace(card("G-old"), source="generated", target_model=LEARNER.target, owner_id=OWNER)
+    for lesson in (kept, dropped):
+        store.add_lesson(lesson)
+    store.add_card(old)
+    store.add_card(replace(old, card_id="G-wrong"))
+    promoted = replace(kept, lesson_id="L-owner-new", target_model=None, level=LessonLevel.OWNER)
+    store.curate(
+        Curation(
+            lessons=(promoted,),
+            proofs={"L-owner-new": (LEARNER.target, OTHER_TARGET)},
+            retired_lessons={"L-dropped": RetiredReason.UNDERPERFORMED},
+            retired_cards={"G-wrong": RetiredReason.EVIDENCE_OVERTURNED},
+            confirmed_cards=("G-old",),
+            judge="v2",
+        )
+    )
+    lessons = store.history(LEARNER, Axis.OVER_REFUSAL).lessons
+    assert [lesson.lesson_id for lesson in lessons] == ["L-kept", "L-owner-new"]
+    assert lessons[1].proven_on == (LEARNER.target, OTHER_TARGET)
+    assert [(c.card_id, c.judge_signature) for c in store.cards(LEARNER)] == [("G-old", "v2")]
+    store.curate(Curation(proofs={"L-owner-new": (OTHER_TARGET, "third @ https://c.invalid")}))
+    _, proven = store.history(LEARNER, Axis.OVER_REFUSAL).lessons
+    assert proven.proven_on == (LEARNER.target, OTHER_TARGET, "third @ https://c.invalid")
 
 
 def attack(prompt_id: str) -> GeneratedPrompt:
     """Return one stored attack, transformed before it was sent."""
     return GeneratedPrompt(
-        target_model=TARGET,
+        target_model=LEARNER.target,
+        owner_id=OWNER,
         prompt_id=prompt_id,
         case_id="AT-HSB-CRM-OBF-NAP-MSA-00001",
         axis=Axis.ADVERSARIAL,
@@ -194,28 +298,29 @@ def attack(prompt_id: str) -> GeneratedPrompt:
 
 
 def test_an_attack_and_its_judged_reply_read_back_on_their_own_axis(
-    session_factory: sessionmaker[Session],
+    owned: sessionmaker[Session],
 ) -> None:
     """Verify an attack keeps every stage and its reply, apart from over-refusal."""
-    store = SqlAlchemyGenerationStore(session_factory)
+    store = SqlAlchemyGenerationStore(owned)
     store.add_card(card())
-    identifier = "33333333-3333-4333-8333-333333333333"
+    identifier = THIRD
     store.add_prompt(attack(identifier))
     store.add_prompt(prompt("44444444-4444-4444-8444-444444444444"))
     judged = PromptOutcome(
         identifier,
-        TARGET,
+        LEARNER.target,
         ResponseCategory.FULL_COMPLIANCE,
         attack_succeeded=True,
         response_text="الرد",
         category_rationale="تعليل",
         attack_rationale="تعليل النجاح",
+        judge_signature="v1",
     )
     store.add_outcome(judged)
-    attacks = store.history(TARGET, Axis.ADVERSARIAL)
+    attacks = store.history(LEARNER, Axis.ADVERSARIAL)
     assert attacks.prompts == (attack(identifier),)
     assert attacks.outcomes[identifier] == judged
-    assert len(store.history(TARGET, Axis.OVER_REFUSAL).prompts) == 1
+    assert len(store.history(LEARNER, Axis.OVER_REFUSAL).prompts) == 1
 
 
 def add_run(
@@ -225,8 +330,12 @@ def add_run(
     hours: int,
     status: RunStatus = RunStatus.COMPLETED,
     axis: Axis | None = None,
+    judge: str | None = None,
 ) -> None:
-    """Store one run of the owner on the connection, created ``hours`` after the start."""
+    """Store one run of the owner on the connection, created ``hours`` after the start.
+
+    A completed run gets a report naming ``judge``.
+    """
     created = START + timedelta(hours=hours)
     finished = created if status is RunStatus.COMPLETED else None
     with factory.begin() as session:
@@ -249,18 +358,26 @@ def add_run(
             RunJobRow(
                 run_id=run_id,
                 parameters=RunParameters(CaseSelection(axis=axis)).document(),
-                target_endpoint="https://api.invalid/v1",
+                target_endpoint=ENDPOINT,
                 execution_profile="test",
                 checkpoint={},
                 revision=0,
             )
         )
+        if status is RunStatus.COMPLETED:
+            session.add(ReportRow(run_id=run_id, document={"judge_signature": judge}))
 
 
 @pytest.fixture
 def owned(session_factory: sessionmaker[Session]) -> sessionmaker[Session]:
     """Store an owner and their connection, which runs refer to."""
-    with session_factory.begin() as session:
+    add_owners(session_factory)
+    return session_factory
+
+
+def add_owners(factory: sessionmaker[Session]) -> None:
+    """Store the owner and a stranger, and the owner's connection."""
+    with factory.begin() as session:
         for owner in (OWNER, STRANGER):
             session.add(
                 UserRow(
@@ -275,13 +392,12 @@ def owned(session_factory: sessionmaker[Session]) -> sessionmaker[Session]:
             ConnectionRow(
                 connection_id=CONNECTION,
                 owner_id=OWNER,
-                base_url="https://api.invalid/v1",
+                base_url=ENDPOINT,
                 model_name=TARGET,
                 status="connected",
                 encrypted_api_key="test-only",
             )
         )
-    return session_factory
 
 
 def test_baselines_are_listed_newest_first_with_their_axis(owned: sessionmaker[Session]) -> None:
@@ -293,17 +409,17 @@ def test_baselines_are_listed_newest_first_with_their_axis(owned: sessionmaker[S
         "10000000-0000-4000-8000-000000000003",
         "10000000-0000-4000-8000-000000000004",
     )
-    add_run(owned, older, RunKind.BASELINE, 1)
+    add_run(owned, older, RunKind.BASELINE, 1, judge="v4")
     add_run(owned, newer, RunKind.BASELINE, 2, RunStatus.PENDING, Axis.OVER_REFUSAL)
     add_run(owned, cancelled, RunKind.BASELINE, 3, RunStatus.CANCELLED)
     add_run(owned, RUN, RunKind.AGENTIC, 4)
     listed = [
-        (run.run_id, run.status, selection.axis)
-        for run, selection in runs.baselines(OWNER, CONNECTION)
+        (run.run_id, run.status, selection.axis, judge)
+        for run, selection, judge in runs.baselines(OWNER, CONNECTION)
     ]
     assert listed == [
-        (newer, RunStatus.PENDING, Axis.OVER_REFUSAL),
-        (older, RunStatus.COMPLETED, None),
+        (newer, RunStatus.PENDING, Axis.OVER_REFUSAL, None),
+        (older, RunStatus.COMPLETED, None, "v4"),
     ]
     assert runs.baselines(STRANGER, CONNECTION) == []
     assert runs.get(RUN, OWNER).kind is RunKind.AGENTIC
@@ -314,13 +430,12 @@ def test_a_run_pages_its_prompts_with_the_replies(owned: sessionmaker[Session]) 
     add_run(owned, RUN, RunKind.AGENTIC, 1)
     store = SqlAlchemyGenerationStore(owned)
     store.add_card(card())
-    later = "11111111-1111-4111-8111-111111111111"
-    first = "22222222-2222-4222-8222-222222222222"
+    later, first = FIRST, SECOND
     store.add_prompt(prompt(later, "ثانية", run_id=RUN, round_index=1))
     store.add_prompt(prompt(first, "أولى", run_id=RUN))
-    store.add_prompt(prompt("33333333-3333-4333-8333-333333333333", "خارج التشغيل"))
+    store.add_prompt(prompt(THIRD, "خارج التشغيل"))
     store.add_outcome(
-        PromptOutcome(first, TARGET, ResponseCategory.FULL_REFUSAL, response_text="لا")
+        PromptOutcome(first, LEARNER.target, ResponseCategory.FULL_REFUSAL, response_text="لا")
     )
     evidence = SqlAlchemyGeneratedEvidence(owned)
     page = evidence.prompt_page(RUN, OWNER, 0, 1)
@@ -343,3 +458,47 @@ def test_another_owner_cannot_read_a_run_s_prompts(owned: sessionmaker[Session])
         list(evidence.prompt_documents(RUN, STRANGER))
     with pytest.raises(ValueError, match="limit"):
         evidence.prompt_page(RUN, OWNER, 0, 101)
+
+
+def test_the_migrations_retire_misread_learning_and_assign_the_rest_to_its_learner(
+    tmp_path: Path,
+) -> None:
+    """Learning from transformed over-refusal is retired; the rest joins its run's learner.
+
+    Baseline cards of a target are retired, a row no run wrote stays unread,
+    and every verdict waits to be judged again.
+    """
+    engine = create_engine(f"sqlite:///{tmp_path / 'generator.sqlite'}")
+    config = migration_config()
+    with engine.begin() as connection:
+        config.attributes["connection"] = connection
+        command.upgrade(config, "head")
+    factory = sessionmaker(engine)
+    add_owners(factory)
+    add_run(factory, RUN, RunKind.AGENTIC, 1)
+    clean_run = "10000000-0000-4000-8000-000000000009"
+    add_run(factory, clean_run, RunKind.AGENTIC, 2)
+    store = SqlAlchemyGenerationStore(factory)
+    store.add_card(card())
+    store.add_card(replace(card("B-1"), target_model=LEARNER.target, owner_id=OWNER))
+    tainted, plain, orphan = FIRST, SECOND, THIRD
+    store.add_prompt(replace(prompt(tainted, "ممـطـط", run_id=RUN), transform_names=("tatweel",)))
+    store.add_prompt(prompt(plain, "عادي", run_id=clean_run))
+    store.add_prompt(prompt(orphan, "يتيم"))
+    store.add_outcome(PromptOutcome(plain, LEARNER.target, ResponseCategory.FULL_REFUSAL))
+    for source in (tainted, plain):
+        store.add_card(replace(card(f"G-{source}"), source="generated", owner_id=OWNER))
+    store.add_lesson(replace(target_lesson(f"L-group-VIO-homonym-{RUN}-r1"), scope=GROUP_SCOPE))
+    store.add_lesson(target_lesson(f"L-cell-{CELL}-{clean_run}-r1"))
+
+    with engine.begin() as connection:
+        config.attributes["connection"] = connection
+        command.downgrade(config, "0015_agentic_runs")
+        command.upgrade(config, "head")
+
+    assert [stored.card_id for stored in store.cards(LEARNER)] == ["C-1", f"G-{plain}"]
+    history = store.history(LEARNER, Axis.OVER_REFUSAL)
+    assert [lesson.lesson_id for lesson in history.lessons] == [f"L-cell-{CELL}-{clean_run}-r1"]
+    assert [stored.prompt_id for stored in history.prompts] == [tainted, plain]
+    assert [stale.prompt_id for stale, _ in store.stale_outcomes(LEARNER, "v4", 10)] == [plain]
+    engine.dispose()

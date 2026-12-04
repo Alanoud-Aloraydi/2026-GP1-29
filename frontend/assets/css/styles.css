@@ -53,6 +53,14 @@ code { direction: ltr; unicode-bidi: isolate; padding: 2px 8px; border-radius: 8
 mark { background: var(--butter); border-radius: 12px; padding-inline: 10px; color: inherit; }
 .number { direction: ltr; unicode-bidi: isolate; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .hint { font-size: .9rem; margin-block: 8px; }
+.hint-row { display: flex; align-items: flex-start; gap: 8px; }
+.info-note summary {
+  display: grid; place-items: center; min-inline-size: 44px; min-block-size: 44px;
+  border-radius: 50%; color: var(--primary); font-weight: 700; cursor: pointer; list-style: none;
+}
+.info-note summary::-webkit-details-marker { display: none; }
+.info-note summary:focus-visible { outline: 2px solid var(--primary); }
+.info-note p { max-inline-size: 48ch; padding: 12px; border: 1px solid var(--border); border-radius: 12px; background: var(--surface); }
 .mt-4 { margin-block-start: 16px; }
 
 /* Page frame. */
